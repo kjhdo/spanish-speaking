@@ -1,13 +1,14 @@
 /* HablaLab 서비스 워커 — 네트워크 우선, 오프라인 폴백 */
-const CACHE = "habla-v1";
+const CACHE = "habla-v2";
 const SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=1",
-  "./data.js?v=1",
-  "./app.js?v=1",
-  "./manifest.json",
-  "./icons/icon.svg"
+  "./styles.css?v=2",
+  "./data.js?v=2",
+  "./app.js?v=2",
+  "./manifest.json?v=2",
+  "./icons/icon-192.png?v=2",
+  "./icons/icon-512.png?v=2"
 ];
 
 self.addEventListener("install", (e) => {
