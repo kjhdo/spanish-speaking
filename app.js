@@ -479,17 +479,11 @@
       const slot = document.createElement("button");
       slot.type = "button";
       slot.className = "tile-slot" + (tiles.insertPos === pos ? " active" : "");
+      slot.dataset.slotPos = String(pos);
       slot.title = `여기에 삽입 (${pos + 1}번째)`;
       slot.addEventListener("click", () => {
         tiles.insertPos = pos;
         renderTiles();
-      });
-      slot.addEventListener("dragover", (e) => e.preventDefault());
-      slot.addEventListener("drop", (e) => {
-        e.preventDefault();
-        if (tiles.dragIdx === null) return;
-        movePlacedTile(tiles.dragIdx, pos);
-        tiles.dragIdx = null;
       });
       return slot;
     };
@@ -499,24 +493,99 @@
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "tile-chip placed";
+      chip.dataset.placedIdx = String(idx);
       chip.textContent = t.word;
-      chip.draggable = true;
-      chip.addEventListener("dragstart", () => { tiles.dragIdx = idx; });
-      chip.addEventListener("dragover", (e) => e.preventDefault());
-      chip.addEventListener("drop", (e) => {
+
+      // 모바일 터치 + 데스크톱 마우스 공용 Pointer Events 드래그 & 탭
+      chip.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (tiles.dragIdx === null || tiles.dragIdx === idx) return;
-        movePlacedTile(tiles.dragIdx, idx);
-        tiles.dragIdx = null;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let isDragging = false;
+        let ghost = null;
+        let dropPos = idx;
+
+        try { chip.setPointerCapture(e.pointerId); } catch {}
+
+        const computeDropPos = (cx, cy) => {
+          const chips = Array.from(ansEl.querySelectorAll(".tile-chip.placed"));
+          if (!chips.length) return 0;
+          let bestPos = chips.length;
+          let bestDist = Infinity;
+          chips.forEach((el, i) => {
+            const r = el.getBoundingClientRect();
+            const midX = r.left + r.width / 2;
+            const midY = r.top + r.height / 2;
+            const dy = Math.abs(cy - midY);
+            const dx = Math.abs(cx - midX);
+            const dist = dy * 2.5 + dx;
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestPos = cx < midX ? i : i + 1;
+            }
+          });
+          return bestPos;
+        };
+
+        const highlightSlot = (pos) => {
+          ansEl.querySelectorAll(".tile-slot").forEach((s) => {
+            s.classList.toggle("drop-target", Number(s.dataset.slotPos) === pos);
+          });
+        };
+
+        const onMove = (me) => {
+          const dx = me.clientX - startX;
+          const dy = me.clientY - startY;
+          if (!isDragging && Math.hypot(dx, dy) > 6) {
+            isDragging = true;
+            chip.classList.add("dragging");
+            ghost = document.createElement("div");
+            ghost.className = "tile-ghost";
+            ghost.textContent = t.word;
+            document.body.appendChild(ghost);
+          }
+          if (isDragging && ghost) {
+            ghost.style.left = me.clientX + "px";
+            ghost.style.top = me.clientY + "px";
+            dropPos = computeDropPos(me.clientX, me.clientY);
+            highlightSlot(dropPos);
+          }
+        };
+
+        const cleanup = () => {
+          chip.removeEventListener("pointermove", onMove);
+          chip.removeEventListener("pointerup", onUp);
+          chip.removeEventListener("pointercancel", onCancel);
+          chip.classList.remove("dragging");
+          if (ghost) { ghost.remove(); ghost = null; }
+          ansEl.querySelectorAll(".tile-slot").forEach((s) => s.classList.remove("drop-target"));
+        };
+
+        const onUp = () => {
+          const dragged = isDragging;
+          const targetPos = dropPos;
+          cleanup();
+          if (dragged) {
+            if (targetPos !== idx && targetPos !== idx + 1) {
+              movePlacedTile(idx, targetPos);
+            }
+          } else {
+            // 짧게 탭하면 배치 해제
+            const poolItem = tiles.pool.find((p) => p.id === t.id);
+            if (poolItem) poolItem.used = false;
+            tiles.placed.splice(idx, 1);
+            tiles.insertPos = Math.min(tiles.insertPos, tiles.placed.length);
+            renderTiles();
+          }
+        };
+
+        const onCancel = () => cleanup();
+
+        chip.addEventListener("pointermove", onMove);
+        chip.addEventListener("pointerup", onUp);
+        chip.addEventListener("pointercancel", onCancel);
       });
-      chip.addEventListener("click", () => {
-        // 탭하면 배치 해제
-        const poolItem = tiles.pool.find((p) => p.id === t.id);
-        if (poolItem) poolItem.used = false;
-        tiles.placed.splice(idx, 1);
-        tiles.insertPos = Math.min(tiles.insertPos, tiles.placed.length);
-        renderTiles();
-      });
+
       ansEl.appendChild(chip);
       ansEl.appendChild(makeSlot(idx + 1));
     });

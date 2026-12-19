@@ -298,17 +298,38 @@ html, body {
   background: rgba(255, 107, 74, 0.16);
   border-color: var(--accent);
   cursor: grab;
+  touch-action: none;
+}
+.tile-chip.placed.dragging {
+  opacity: 0.25;
+}
+.tile-ghost {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  background: var(--accent);
+  color: #111319;
+  border: 2px solid #fff;
+  border-radius: 11px;
+  padding: 8px 12px;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -65%) scale(1.06);
 }
 .tile-chip.used { opacity: 0.3; pointer-events: none; }
 .tile-slot {
-  width: 10px; height: 32px; border-radius: 4px;
+  width: 14px; height: 34px; border-radius: 4px;
   background: transparent; border: none; padding: 0; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
 }
 .tile-slot::after {
-  content: ""; width: 3px; height: 22px; border-radius: 2px; background: transparent;
+  content: ""; width: 3px; height: 24px; border-radius: 2px; background: transparent;
 }
-.tile-slot.active::after, .tile-slot:hover::after { background: var(--accent2); }
+.tile-slot.active::after, .tile-slot.drop-target::after, .tile-slot:hover::after {
+  background: var(--accent2);
+  width: 4px;
+}
 
 .fill-sentence { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.6; }
 .fill-blank {
