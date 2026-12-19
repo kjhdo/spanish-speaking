@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>HablaLab — 스페인어 회화 게임</title>
+<meta name="description" content="직접 문장을 만들어 말하는 음성 우선 스페인어 회화 게임">
+<meta name="theme-color" content="#0d0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="HablaLab">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+
+<div class="app-shell">
+  <!-- ============ 홈 ============ -->
+  <section id="homeView" class="view">
+    <header class="app-head">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">🇪🇸</span>
+        <div>
+          <h1>HablaLab</h1>
+          <p>듣고, 직접 문장을 만들어 말한다</p>
+        </div>
+      </div>
+      <button id="openSettingsBtn" class="icon-btn" aria-label="설정">⚙️</button>
+    </header>
+
+    <div class="stats-grid">
+      <div class="stat-pill"><span class="stat-ico">🔥</span><b id="statStreak">0</b><small>연속</small></div>
+      <div class="stat-pill"><span class="stat-ico">❤️</span><b id="statHearts">5</b><small>하트</small></div>
+      <div class="stat-pill"><span class="stat-ico">⭐</span><b id="statStars">0</b><small>별</small></div>
+      <div class="stat-pill"><span class="stat-ico">⚡</span><b id="statCombo">0</b><small>콤보</small></div>
+    </div>
+
+    <div class="goal-card">
+      <div class="goal-head">
+        <span>오늘 목표</span>
+        <strong><span id="statTodayXp">0</span> / 150 XP</strong>
+      </div>
+      <div class="progress-track">
+        <div id="goalBar" class="progress-fill" style="width:0%"></div>
+      </div>
+    </div>
+
+    <!-- 오늘의 루틴 -->
+    <article class="routine-card">
+      <div class="routine-top">
+        <div>
+          <span class="pill-tag">오늘의 루틴</span>
+          <h2>음성 우선 실전 회화</h2>
+        </div>
+        <span id="routineEta" class="eta-badge">약 12분</span>
+      </div>
+      <ol class="routine-steps" id="routineStepList">
+        <li data-rstep="review"><b>1. 오답 복습</b> <span id="reviewCountBadge">0문장</span></li>
+        <li data-rstep="expressions"><b>2. 유용한 표현</b> <span>8개 (따라 말하기 → 외워 말하기)</span></li>
+        <li data-rstep="scenario"><b>3. 상황 게임</b> <span id="routineScenarioLabel">카페 (8턴)</span></li>
+        <li data-rstep="freetalk"><b>4. AI 자유 대화 & 교정</b> <span>10턴</span></li>
+      </ol>
+      <div class="routine-actions">
+        <button id="startRoutineBtn" class="primary-btn">🎙️ 오늘 루틴 시작</button>
+        <button id="restartRoutineBtn" class="ghost-btn hidden">처음부터</button>
+      </div>
+    </article>
+
+    <!-- 빠른 메뉴 -->
+    <div class="quick-row">
+      <button id="quickReviewBtn" class="quick-btn">
+        <span>📝 오답 노트</span>
+        <b id="quickReviewCount">0</b>
+      </button>
+      <button id="quickExprBtn" class="quick-btn">
+        <span>💬 유용한 표현</span>
+        <b>8개</b>
+      </button>
+      <button id="quickFreeBtn" class="quick-btn">
+        <span>🤖 AI 자유 대화</span>
+        <b>10턴</b>
+      </button>
+    </div>
+
+    <!-- 8개 상황 게임 -->
+    <section class="section-block">
+      <div class="sec-head">
+        <h3>상황별 회화 게임 (8개 · 각 8턴)</h3>
+      </div>
+      <div id="scenarioGrid" class="scenario-grid"></div>
+    </section>
+
+    <footer class="foot-note">
+      음성 입력은 천천히 말해도 끊기지 않도록 5초 침묵 또는 마이크 재클릭까지 대기합니다.
+      <span id="aiModeBadge" class="ai-badge">기본 채점 모드</span>
+    </footer>
+  </section>
+
+  <!-- ============ 연습 / 루틴 화면 ============ -->
+  <section id="playView" class="view hidden">
+    <header class="play-head">
+      <button id="backHomeBtn" class="icon-btn" aria-label="홈으로">←</button>
+      <div class="play-title">
+        <strong id="playStageTitle">상황 게임</strong>
+        <p id="playStageSub">1 / 8</p>
+      </div>
+      <button id="autoTtsToggle" class="toggle-chip on" aria-pressed="true">🔊 자동 ON</button>
+      <span class="mini-hearts">❤️ <b id="playHearts">5</b></span>
+    </header>
+
+    <div class="progress-track thin">
+      <div id="playProgressBar" class="progress-fill" style="width:0%"></div>
+    </div>
+
+    <!-- 일반/표현/상황 문제 영역 -->
+    <div id="turnArea" class="turn-area">
+      <!-- 상대 대사 -->
+      <div id="partnerBox" class="partner-card">
+        <div class="partner-top">
+          <span class="partner-label" id="partnerRole">상대방</span>
+          <button id="replayPartnerBtn" class="mini-btn">🔊 다시 듣기</button>
+        </div>
+        <p id="partnerEs" class="partner-es"></p>
+        <p id="partnerKo" class="partner-ko"></p>
+      </div>
+
+      <!-- 유용한 표현 1단계(따라 말하기) 표시 카드 -->
+      <div id="exprModelBox" class="model-card hidden">
+        <div class="model-top">
+          <span class="pill-tag warm" id="exprPhaseBadge">1단계 · 따라 말하기</span>
+          <button id="replayModelBtn" class="mini-btn">🔊 발음 듣기</button>
+        </div>
+        <p id="exprModelEs" class="model-es"></p>
+        <p id="exprModelUsage" class="model-usage"></p>
+      </div>
+
+      <!-- 내가 말할 의도 -->
+      <div class="prompt-card">
+        <span class="prompt-label" id="promptLabel">스페인어로 말해 보세요</span>
+        <p id="promptKo" class="prompt-ko"></p>
+        <p id="hintText" class="hint-text hidden"></p>
+      </div>
+
+      <!-- 음성 우선 마이크 패널 -->
+      <div class="voice-panel">
+        <button id="micBtn" class="mic-btn" type="button">
+          <span class="mic-ico" id="micIcon">🎙️</span>
+          <span id="micLabel">눌러서 스페인어로 말하기</span>
+        </button>
+        <div id="silenceWrap" class="silence-wrap hidden">
+          <div class="silence-meta">
+            <span id="micStatusText">듣는 중… 천천히 말씀하세요</span>
+            <span id="silenceSecText">5.0s</span>
+          </div>
+          <div class="silence-track"><div id="silenceBar" class="silence-fill"></div></div>
+        </div>
+        <p id="sttPreview" class="stt-preview hidden"></p>
+      </div>
+
+      <!-- 입력 모드 탭 -->
+      <div id="modeTabs" class="mode-tabs" role="tablist">
+        <button class="mode-tab on" data-mode="speak" type="button">🎙️ 말하기</button>
+        <button class="mode-tab" data-mode="tiles" type="button">🧩 타일</button>
+        <button class="mode-tab" data-mode="type" type="button">⌨️ 타이핑</button>
+        <button class="mode-tab" data-mode="fill" type="button">📝 빈칸</button>
+      </div>
+
+      <!-- 타일 빌더 (위치 지정 삽입 + 드래그 정렬) -->
+      <div id="tilesBox" class="input-box hidden">
+        <p class="sub-hint">타일을 탭해 커서 위치에 넣고, 배치된 타일은 드래그하거나 탭해 순서를 바꿀 수 있어요.</p>
+        <div id="tileAnswerZone" class="tile-answer-zone" aria-label="배치된 단어"></div>
+        <div id="tilePoolZone" class="tile-pool-zone" aria-label="단어 후보"></div>
+      </div>
+
+      <!-- 빈칸 채우기 -->
+      <div id="fillBox" class="input-box hidden">
+        <p id="fillSentence" class="fill-sentence"></p>
+      </div>
+
+      <!-- 타이핑 / 말하기 확인 입력창 + 앱 내 스페인어 자판 -->
+      <div id="typeBox" class="input-box">
+        <div class="input-head">
+          <label for="answerInput" id="answerInputLabel">말한 내용 확인 · 직접 수정 가능</label>
+          <button id="kbToggleBtn" class="mini-btn" type="button">📱 기기 키보드</button>
+        </div>
+        <textarea id="answerInput" class="answer-input" rows="2" placeholder="마이크로 말하거나 아래 스페인어 자판으로 입력하세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div id="spanishKeyboard" class="es-keyboard" aria-label="스페인어 자판"></div>
+      </div>
+
+      <!-- 피드백 배너 -->
+      <div id="feedbackBox" class="feedback-box hidden">
+        <div class="feedback-head">
+          <strong id="feedbackTitle"></strong>
+          <button id="replayAnswerBtn" class="mini-btn">🔊 정답 듣기</button>
+        </div>
+        <p id="feedbackBody"></p>
+        <p id="feedbackCanonical" class="feedback-canonical"></p>
+      </div>
+
+      <!-- 하단 액션 -->
+      <div class="action-bar">
+        <button id="hintBtn" class="ghost-btn" type="button">💡 힌트</button>
+        <button id="clearBtn" class="ghost-btn" type="button">지우기</button>
+        <button id="checkBtn" class="primary-btn" type="button">채점하기</button>
+        <button id="nextBtn" class="primary-btn hidden" type="button">다음 →</button>
+      </div>
+    </div>
+
+    <!-- AI 자유 대화 영역 (루틴 4단계, 10턴) -->
+    <div id="freeTalkArea" class="freetalk-area hidden">
+      <div class="ft-topic-bar">
+        <span id="ftTopicLabel">주제: 오늘 하루와 스페인어 대화</span>
+        <span id="ftTurnCounter">1 / 10</span>
+      </div>
+      <div id="chatLog" class="chat-log"></div>
+
+      <div class="voice-panel compact">
+        <button id="ftMicBtn" class="mic-btn" type="button">
+          <span class="mic-ico">🎙️</span>
+          <span id="ftMicLabel">눌러서 자유롭게 스페인어로 말하기</span>
+        </button>
+        <div id="ftSilenceWrap" class="silence-wrap hidden">
+          <div class="silence-meta">
+            <span>듣는 중… 5초 침묵 시 자동 종료</span>
+            <span id="ftSilenceSecText">5.0s</span>
+          </div>
+          <div class="silence-track"><div id="ftSilenceBar" class="silence-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="input-box">
+        <div class="input-head">
+          <label for="ftInput">스페인어 답변 (수정 후 전송)</label>
+          <button id="ftKbToggleBtn" class="mini-btn" type="button">📱 기기 키보드</button>
+        </div>
+        <div class="ft-send-row">
+          <textarea id="ftInput" class="answer-input" rows="2" placeholder="말하거나 스페인어 자판으로 입력하세요..." autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <button id="ftSendBtn" class="primary-btn send-btn" type="button">전송</button>
+        </div>
+        <div id="ftKeyboard" class="es-keyboard" aria-label="자유 대화 스페인어 자판"></div>
+      </div>
+
+      <button id="ftFinishBtn" class="primary-btn hidden" type="button">🎉 오늘 루틴 완료하기</button>
+    </div>
+  </section>
+
+  <!-- ============ 완료 화면 ============ -->
+  <section id="summaryView" class="view hidden">
+    <div class="summary-card">
+      <div class="summary-ico">🎉</div>
+      <h2 id="summaryTitle">연습 완료!</h2>
+      <p id="summaryDesc"></p>
+      <div class="summary-stats">
+        <div><b id="sumXp">+0</b><span>획득 XP</span></div>
+        <div><b id="sumStars">+0</b><span>획득 별</span></div>
+        <div><b id="sumCombo">0</b><span>최대 콤보</span></div>
+      </div>
+      <button id="summaryNextBtn" class="primary-btn">다음 단계로 →</button>
+      <button id="summaryHomeBtn" class="ghost-btn">홈으로 돌아가기</button>
+    </div>
+  </section>
+</div>
+
+<!-- ============ 설정 모달 ============ -->
+<div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>설정</h3>
+      <button id="closeSettingsBtn" class="icon-btn" aria-label="닫기">✕</button>
+    </div>
+
+    <div class="setting-field">
+      <label for="apiKeyInput">Gemini API 키 (선택 — AI 자유 대화·변형 답 정밀 채점)</label>
+      <input id="apiKeyInput" type="password" placeholder="AIza... (브라우저에만 저장됨)" autocomplete="off">
+      <small>키가 없어도 모든 루틴과 기본 채점이 동작합니다. 무료 키 발급: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a></small>
+    </div>
+
+    <div class="setting-field">
+      <label for="ttsRateSelect">스페인어 음성 속도 (es-ES)</label>
+      <select id="ttsRateSelect">
+        <option value="0.75">0.75x (천천히)</option>
+        <option value="0.9" selected>0.9x (자연스럽게 느림)</option>
+        <option value="1.0">1.0x (보통)</option>
+      </select>
+    </div>
+
+    <div class="setting-row">
+      <span>문제 시작 시 상대 대사 자동 재생</span>
+      <input id="autoPlayCheck" type="checkbox" checked>
+    </div>
+
+    <div class="setting-actions">
+      <button id="refillHeartsBtn" class="ghost-btn" type="button">❤️ 하트 5개 충전</button>
+      <button id="saveSettingsBtn" class="primary-btn" type="button">저장</button>
+    </div>
+  </div>
+</div>
+
+<script src="data.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
