@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json?v=2">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=2">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
 
@@ -179,17 +179,7 @@
         <p id="fillSentence" class="fill-sentence"></p>
       </div>
 
-      <!-- 타이핑 / 말하기 확인 입력창 + 앱 내 스페인어 자판 -->
-      <div id="typeBox" class="input-box">
-        <div class="input-head">
-          <label for="answerInput" id="answerInputLabel">말한 내용 확인 · 직접 수정 가능</label>
-          <button id="kbToggleBtn" class="mini-btn" type="button">📱 기기 키보드</button>
-        </div>
-        <textarea id="answerInput" class="answer-input" rows="2" placeholder="마이크로 말하거나 아래 스페인어 자판으로 입력하세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
-        <div id="spanishKeyboard" class="es-keyboard" aria-label="스페인어 자판"></div>
-      </div>
-
-      <!-- 피드백 배너 -->
+      <!-- 피드백 배너 (키보드 위에 배치해 모바일에서 즉시 확인) -->
       <div id="feedbackBox" class="feedback-box hidden">
         <div class="feedback-head">
           <strong id="feedbackTitle"></strong>
@@ -199,12 +189,22 @@
         <p id="feedbackCanonical" class="feedback-canonical"></p>
       </div>
 
-      <!-- 하단 액션 -->
+      <!-- 하단 액션 (키보드 위에 배치) -->
       <div class="action-bar">
         <button id="hintBtn" class="ghost-btn" type="button">💡 힌트</button>
         <button id="clearBtn" class="ghost-btn" type="button">지우기</button>
         <button id="checkBtn" class="primary-btn" type="button">채점하기</button>
         <button id="nextBtn" class="primary-btn hidden" type="button">다음 →</button>
+      </div>
+
+      <!-- 타이핑 / 말하기 확인 입력창 + 앱 내 스페인어 자판 -->
+      <div id="typeBox" class="input-box">
+        <div class="input-head">
+          <label for="answerInput" id="answerInputLabel">말한 내용 확인 · 직접 수정 가능</label>
+          <button id="kbToggleBtn" class="mini-btn" type="button">📱 기기 키보드</button>
+        </div>
+        <textarea id="answerInput" class="answer-input" rows="2" placeholder="마이크로 말하거나 아래 스페인어 자판으로 입력하세요" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div id="spanishKeyboard" class="es-keyboard" aria-label="스페인어 자판"></div>
       </div>
     </div>
 
@@ -298,7 +298,7 @@
   </div>
 </div>
 
-<script src="data.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="data.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

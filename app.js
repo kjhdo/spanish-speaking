@@ -130,7 +130,10 @@
     for (const c of candidates) {
       const nc = normalizeEs(c);
       if (normIn === nc) return true;
-      if (similarityScore(normIn, nc) >= 0.88) return true;
+      // 단어 수가 같거나 더 많고, 95% 이상 일치할 때만 자동 통과 (끝 단어 누락 시 조기 통과 방지)
+      const inWords = normIn.split(" ").filter(Boolean);
+      const cWords = nc.split(" ").filter(Boolean);
+      if (inWords.length >= cWords.length && similarityScore(normIn, nc) >= 0.95) return true;
     }
     return false;
   }
@@ -185,6 +188,13 @@
       stopVoice(true);
       return;
     }
+    if (target === "turn" && session.answered) {
+      // 이미 정답/오답 처리된 상태에서 다시 말하기를 누르면 재도전 가능하게 초기화
+      session.answered = false;
+      $("feedbackBox").classList.add("hidden");
+      $("checkBtn").classList.remove("hidden");
+      $("nextBtn").classList.add("hidden");
+    }
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     voice.active = true;
     voice.target = target;
@@ -192,6 +202,10 @@
     voice.interim = "";
     voice.hasSpoken = false;
     voice.lastSpeechAt = Date.now();
+    if (target === "turn") {
+      $("sttPreview").classList.remove("hidden");
+      $("sttPreview").textContent = "🎙️ 듣는 중… 천천히 스페인어로 말씀하세요";
+    }
     updateVoiceUi(true);
     spawnRecognition();
     startSilenceLoop();
@@ -206,28 +220,25 @@
       rec.interimResults = true;
       rec.maxAlternatives = 3;
 
+      // 인스턴스별 누적 텍스트 (안드로이드 Chrome에서 resultIndex가 0부터 다시 오는 중복 방지)
+      let instanceText = "";
+
       rec.onresult = (e) => {
-        let finalChunk = "";
-        let interimChunk = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
+        let fullFinal = "";
+        let fullInterim = "";
+        for (let i = 0; i < e.results.length; i++) {
           const r = e.results[i];
           const t = (r[0] && r[0].transcript) || "";
-          if (r.isFinal) finalChunk += " " + t;
-          else interimChunk += " " + t;
+          if (r.isFinal) fullFinal += " " + t;
+          else fullInterim += " " + t;
         }
-        if (finalChunk.trim()) {
-          voice.committed = (voice.committed + " " + finalChunk).replace(/\s+/g, " ").trim();
+        instanceText = (fullFinal + " " + fullInterim).replace(/\s+/g, " ").trim();
+        if (instanceText) {
           voice.hasSpoken = true;
           voice.lastSpeechAt = Date.now();
         }
-        if (interimChunk.trim()) {
-          voice.interim = interimChunk.trim();
-          voice.hasSpoken = true;
-          voice.lastSpeechAt = Date.now();
-        } else {
-          voice.interim = "";
-        }
-        const combined = (voice.committed + " " + voice.interim).replace(/\s+/g, " ").trim();
+        const combined = (voice.committed + " " + instanceText).replace(/\s+/g, " ").trim();
+        voice.interim = instanceText;
         onVoiceTranscript(combined, false);
       };
 
@@ -236,15 +247,18 @@
           stopVoice(false);
           alert("마이크 권한이 필요합니다. 브라우저 주소창에서 마이크를 허용해 주세요.");
         }
-        // no-speech 등 일시적 이벤트는 5초 침묵 타이머가 관리하므로 조기 종료하지 않음
       };
 
       rec.onend = () => {
+        if (instanceText) {
+          voice.committed = (voice.committed + " " + instanceText).replace(/\s+/g, " ").trim();
+          voice.interim = "";
+          instanceText = "";
+        }
         if (voice.active) {
-          // 사용자가 천천히 말할 때 브라우저가 임의로 끊지 않도록 자동 재시작
           setTimeout(() => {
             if (voice.active) spawnRecognition();
-          }, 120);
+          }, 150);
         }
       };
 
