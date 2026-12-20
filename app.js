@@ -639,12 +639,26 @@
     return JSON.parse(cleaned);
   }
 
-  async function discoverGeminiModels(key) {
+  async function fetchWithTimeout(url, opts = {}, ms = 9000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error(`시간 초과 (${Math.round(ms / 1000)}초)`);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function discoverGeminiModels(key, onProgress) {
     if (resolvedGeminiModels && resolvedGeminiModels.key === key && resolvedGeminiModels.list.length) {
       return resolvedGeminiModels.list;
     }
+    if (onProgress) onProgress("🔄 사용 가능한 Gemini 모델 조회 중…");
     const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url, {}, 8000);
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;
       try { const j = await res.json(); if (j?.error?.message) msg += `: ${j.error.message.slice(0, 80)}`; } catch {}
@@ -654,41 +668,42 @@
     const all = (data.models || [])
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
       .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research/i.test(n));
+      .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research|thinking|live|native/i.test(n));
 
-    // 최신 flash 계열 우선 정렬
     const score = (n) => {
       let s = 0;
       if (/flash/i.test(n)) s += 100;
       if (/lite/i.test(n)) s -= 10;
-      if (/preview|exp/i.test(n)) s -= 5;
+      if (/preview|exp/i.test(n)) s -= 15;
       const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
       if (ver) s += parseFloat(ver[1]) * 20;
       return s;
     };
     all.sort((a, b) => score(b) - score(a));
-    const list = all.slice(0, 6);
+    const list = all.slice(0, 4);
     if (!list.length) throw new Error("사용 가능한 Gemini 텍스트 모델이 없습니다.");
     resolvedGeminiModels = { key, list, active: list[0] };
     return list;
   }
 
-  async function callGeminiJson(prompt, apiKeyOverride) {
+  async function callGeminiJson(prompt, apiKeyOverride, onProgress) {
     const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw new Error("NO_API_KEY");
-    const models = await discoverGeminiModels(key);
+    const models = await discoverGeminiModels(key, onProgress);
     let lastErr = null;
-    for (const model of models) {
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      if (onProgress) onProgress(`🔄 ${model} 연결 중 (${i + 1}/${models.length})…`);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
             generationConfig: { responseMimeType: "application/json", temperature: 0.6 }
           })
-        });
+        }, 12000);
         if (!res.ok) {
           let errMsg = `HTTP ${res.status}`;
           try {
@@ -696,7 +711,7 @@
             if (errJson?.error?.message) errMsg += `: ${errJson.error.message.slice(0, 80)}`;
           } catch {}
           lastErr = new Error(`${model} ${errMsg}`);
-          if (res.status === 400 || res.status === 401 || res.status === 403) throw lastErr;
+          if (res.status === 401 || res.status === 403) throw lastErr;
           continue;
         }
         const data = await res.json();
@@ -705,7 +720,7 @@
         return extractJson(txt);
       } catch (e) {
         lastErr = e;
-        if (String(e.message || "").match(/HTTP (400|401|403)/)) throw e;
+        if (String(e.message || "").match(/HTTP (401|403)/)) throw e;
       }
     }
     throw lastErr || new Error("Gemini API 실패");
@@ -1366,8 +1381,13 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       }
       $("testApiBtn").disabled = true;
       $("apiTestStatus").textContent = "🔄 Gemini 연결 확인 중…";
+      resolvedGeminiModels = null;
       try {
-        const r = await callGeminiJson('Return JSON ONLY: {"ok": true, "msg": "¡Hola!"}', key);
+        const r = await callGeminiJson(
+          'Return JSON ONLY: {"ok": true, "msg": "¡Hola!"}',
+          key,
+          (msg) => { $("apiTestStatus").textContent = msg; }
+        );
         if (r && r.ok) {
           settings.apiKey = key;
           saveSettings();
@@ -1379,8 +1399,9 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
         }
       } catch (e) {
         $("apiTestStatus").textContent = "❌ 연결 실패: " + (e.message || "키를 확인해 주세요");
+      } finally {
+        $("testApiBtn").disabled = false;
       }
-      $("testApiBtn").disabled = false;
     });
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("refillHeartsBtn").addEventListener("click", () => {
