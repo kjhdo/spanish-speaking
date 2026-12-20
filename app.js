@@ -623,8 +623,8 @@
     renderTiles();
   }
 
-  /* ---------------- Gemini API (모델 자동 폴백 + JSON 안전 파싱) ---------------- */
-  const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"];
+  /* ---------------- Gemini API (라이브 모델 자동 탐색 + JSON 안전 파싱) ---------------- */
+  let resolvedGeminiModels = null;
 
   function extractJson(text) {
     const cleaned = String(text || "").trim()
@@ -639,11 +639,46 @@
     return JSON.parse(cleaned);
   }
 
+  async function discoverGeminiModels(key) {
+    if (resolvedGeminiModels && resolvedGeminiModels.key === key && resolvedGeminiModels.list.length) {
+      return resolvedGeminiModels.list;
+    }
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { const j = await res.json(); if (j?.error?.message) msg += `: ${j.error.message.slice(0, 80)}`; } catch {}
+      throw new Error(`모델 목록 조회 실패 (${msg})`);
+    }
+    const data = await res.json();
+    const all = (data.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => String(m.name || "").replace(/^models\//, ""))
+      .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research/i.test(n));
+
+    // 최신 flash 계열 우선 정렬
+    const score = (n) => {
+      let s = 0;
+      if (/flash/i.test(n)) s += 100;
+      if (/lite/i.test(n)) s -= 10;
+      if (/preview|exp/i.test(n)) s -= 5;
+      const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
+      if (ver) s += parseFloat(ver[1]) * 20;
+      return s;
+    };
+    all.sort((a, b) => score(b) - score(a));
+    const list = all.slice(0, 6);
+    if (!list.length) throw new Error("사용 가능한 Gemini 텍스트 모델이 없습니다.");
+    resolvedGeminiModels = { key, list, active: list[0] };
+    return list;
+  }
+
   async function callGeminiJson(prompt, apiKeyOverride) {
     const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw new Error("NO_API_KEY");
+    const models = await discoverGeminiModels(key);
     let lastErr = null;
-    for (const model of GEMINI_MODELS) {
+    for (const model of models) {
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
         const res = await fetch(url, {
@@ -661,12 +696,12 @@
             if (errJson?.error?.message) errMsg += `: ${errJson.error.message.slice(0, 80)}`;
           } catch {}
           lastErr = new Error(`${model} ${errMsg}`);
-          // 키 오류(400/401/403)는 다른 모델로 재시도해도 동일하므로 즉시 중단
           if (res.status === 400 || res.status === 401 || res.status === 403) throw lastErr;
           continue;
         }
         const data = await res.json();
         const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        if (resolvedGeminiModels) resolvedGeminiModels.active = model;
         return extractJson(txt);
       } catch (e) {
         lastErr = e;
@@ -1336,7 +1371,8 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
         if (r && r.ok) {
           settings.apiKey = key;
           saveSettings();
-          $("apiTestStatus").textContent = "✅ 연결 성공! 실시간 AI 자유 대화가 활성화됐습니다.";
+          const activeModel = (resolvedGeminiModels && resolvedGeminiModels.active) || "gemini";
+          $("apiTestStatus").textContent = `✅ 연결 성공! (${activeModel}) 실시간 AI 자유 대화가 활성화됐습니다.`;
           renderHome();
         } else {
           $("apiTestStatus").textContent = "⚠️ 응답 형식이 예상과 다릅니다.";
