@@ -623,22 +623,57 @@
     renderTiles();
   }
 
-  /* ---------------- Gemini API ---------------- */
-  async function callGeminiJson(prompt) {
-    if (!settings.apiKey) return null;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(settings.apiKey)}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.4 }
-      })
-    });
-    if (!res.ok) throw new Error("Gemini HTTP " + res.status);
-    const data = await res.json();
-    const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    return JSON.parse(txt);
+  /* ---------------- Gemini API (모델 자동 폴백 + JSON 안전 파싱) ---------------- */
+  const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"];
+
+  function extractJson(text) {
+    const cleaned = String(text || "").trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    return JSON.parse(cleaned);
+  }
+
+  async function callGeminiJson(prompt, apiKeyOverride) {
+    const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
+    if (!key) throw new Error("NO_API_KEY");
+    let lastErr = null;
+    for (const model of GEMINI_MODELS) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.6 }
+          })
+        });
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.error?.message) errMsg += `: ${errJson.error.message.slice(0, 80)}`;
+          } catch {}
+          lastErr = new Error(`${model} ${errMsg}`);
+          // 키 오류(400/401/403)는 다른 모델로 재시도해도 동일하므로 즉시 중단
+          if (res.status === 400 || res.status === 401 || res.status === 403) throw lastErr;
+          continue;
+        }
+        const data = await res.json();
+        const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        return extractJson(txt);
+      } catch (e) {
+        lastErr = e;
+        if (String(e.message || "").match(/HTTP (400|401|403)/)) throw e;
+      }
+    }
+    throw lastErr || new Error("Gemini API 실패");
   }
 
   async function aiGradeVariant(userInput, item) {
@@ -659,29 +694,42 @@ Return JSON ONLY: {"accept": boolean, "corrected": "natural Spanish sentence", "
   async function aiFreeTalkReply(userText, history, topic, turnNum) {
     if (!settings.apiKey) {
       const fallback = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
-      const hasEs = /[a-záéíóúñ¿¡]/i.test(userText) && userText.trim().split(/\s+/).length >= 2;
       return {
-        correctionEs: hasEs ? "" : "Intenta escribir una frase completa en español.",
-        correctionKo: hasEs ? "좋아요! 자연스럽게 이어서 말해 보세요." : "스페인어 문장으로 2단어 이상 말해 보세요!",
+        isFallback: true,
+        correctionEs: "",
+        correctionKo: "⚠️ Gemini API 키가 저장되지 않아 오프라인 고정 응답 모드입니다. 홈 우측 상단 ⚙️에서 키를 입력·저장해 주세요.",
         replyEs: fallback.es,
         replyKo: fallback.ko
       };
     }
     try {
-      const histText = history.slice(-6).map((h) => `${h.role}: ${h.es}`).join("\n");
-      const prompt = `You are a warm Spanish conversation partner (Spain Spanish) for a Korean learner.
+      const histText = history.slice(-10).map((h) => `${h.role === "ai" ? "Partner" : "Learner"}: ${h.es}`).join("\n");
+      const prompt = `You are a warm, attentive Spanish conversation partner (Spain Spanish, casual tú form) chatting with a Korean learner.
 Topic: "${topic.title}"
 Turn: ${turnNum} of 10.
-History:
+Full conversation so far:
 ${histText}
-Learner said: "${userText}"
-1. Gently check the learner's Spanish. If natural, keep correctionEs empty and give a short Korean compliment. If improvable, put natural Spanish in correctionEs and 1 short Korean tip in correctionKo.
-2. Reply naturally in 1-2 short Spanish sentences (replyEs) and Korean translation (replyKo). Ask an engaging follow-up question unless turn == 10.
+
+CRITICAL RULES:
+1. You MUST directly react to the EXACT meaning and details of the learner's latest message ("${userText}") — never ignore what they said or give a generic unrelated question!
+2. If the learner wrote in Korean or mixed Korean/Spanish, kindly understand what they meant, show how to say it naturally in Spanish in correctionEs, and reply to the content!
+3. Check the learner's Spanish gently:
+   - If natural, leave correctionEs as "" and put a brief warm Korean compliment in correctionKo.
+   - If there's a grammar/wording error or a more natural way, put the improved Spanish sentence in correctionEs and a 1-sentence Korean explanation in correctionKo.
+4. Reply naturally in 1–2 short, conversational Spanish sentences (replyEs) + natural Korean translation (replyKo). Ask a follow-up question directly connected to what the learner just told you (unless turn == 10, then wrap up warmly referencing what you talked about).
 Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "replyKo": ""}`;
-      return await callGeminiJson(prompt);
-    } catch {
+      const res = await callGeminiJson(prompt);
+      if (!res || !res.replyEs) throw new Error("Empty replyEs");
+      return res;
+    } catch (e) {
       const fallback = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
-      return { correctionEs: "", correctionKo: "기본 대화 모드로 이어갑니다.", replyEs: fallback.es, replyKo: fallback.ko };
+      return {
+        isFallback: true,
+        correctionEs: "",
+        correctionKo: `⚠️ Gemini 연결 오류(${e.message || "네트워크"})로 기본 응답이 표시됐습니다. 설정 ⚙️에서 [연결 테스트]를 눌러 확인해 주세요.`,
+        replyEs: fallback.es,
+        replyKo: fallback.ko
+      };
     }
   }
 
@@ -1094,11 +1142,13 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("playHearts").textContent = state.hearts;
     $("playProgressBar").style.width = (((session.ftTurn - 1) / 10) * 100) + "%";
     $("ftTopicLabel").textContent = "주제: " + session.ftTopic.title;
+    $("ftAiStatus").textContent = settings.apiKey ? "✨ Gemini AI" : "⚠️ 오프라인 모드";
     $("ftTurnCounter").textContent = `${session.ftTurn} / 10`;
     $("ftFinishBtn").classList.add("hidden");
     $("ftInput").value = "";
     $("chatLog").innerHTML = "";
 
+    session.ftHistory.push({ role: "ai", es: session.ftTopic.openingEs });
     appendChat("ai", session.ftTopic.openingEs, session.ftTopic.openingKo);
     if (settings.autoPlayPartner) setTimeout(() => speakEs(session.ftTopic.openingEs), 220);
   }
@@ -1116,6 +1166,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     }
     log.appendChild(b);
     log.scrollTop = log.scrollHeight;
+    return b;
   }
 
   function escapeHtml(s) {
@@ -1129,10 +1180,22 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("ftInput").value = "";
     $("ftSendBtn").disabled = true;
 
+    const userBubble = appendChat("user", text, "", "");
+    const thinkingBubble = appendChat("ai", "Pensando…", "AI가 내 말을 듣고 답변을 준비 중입니다…");
+
     session.ftHistory.push({ role: "user", es: text });
     const res = await aiFreeTalkReply(text, session.ftHistory, session.ftTopic, session.ftTurn);
+    thinkingBubble.remove();
+
     const corrSummary = [res.correctionEs, res.correctionKo].filter(Boolean).join(" — ");
-    appendChat("user", text, "", corrSummary);
+    if (corrSummary) {
+      const corrEl = document.createElement("span");
+      corrEl.className = "corr";
+      corrEl.textContent = "✏️ " + corrSummary;
+      userBubble.appendChild(corrEl);
+    }
+    $("ftAiStatus").textContent = res.isFallback ? "⚠️ 오류/오프라인" : "✨ Gemini AI";
+
     appendChat("ai", res.replyEs, res.replyKo);
     session.ftHistory.push({ role: "ai", es: res.replyEs });
 
@@ -1255,7 +1318,33 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       $("ttsRateSelect").value = String(settings.ttsRate || 0.9);
       $("autoPlayCheck").checked = !!settings.autoPlayPartner;
       $("autoAdvanceCheck").checked = !!settings.autoAdvance;
+      $("apiTestStatus").innerHTML = settings.apiKey
+        ? "✅ API 키 저장됨 ([연결 테스트]로 정상 동작 확인 가능)"
+        : '무료 키 발급: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>';
       $("settingsModal").classList.remove("hidden");
+    });
+    $("testApiBtn").addEventListener("click", async () => {
+      const key = $("apiKeyInput").value.trim();
+      if (!key) {
+        $("apiTestStatus").textContent = "⚠️ 먼저 Gemini API 키를 입력해 주세요.";
+        return;
+      }
+      $("testApiBtn").disabled = true;
+      $("apiTestStatus").textContent = "🔄 Gemini 연결 확인 중…";
+      try {
+        const r = await callGeminiJson('Return JSON ONLY: {"ok": true, "msg": "¡Hola!"}', key);
+        if (r && r.ok) {
+          settings.apiKey = key;
+          saveSettings();
+          $("apiTestStatus").textContent = "✅ 연결 성공! 실시간 AI 자유 대화가 활성화됐습니다.";
+          renderHome();
+        } else {
+          $("apiTestStatus").textContent = "⚠️ 응답 형식이 예상과 다릅니다.";
+        }
+      } catch (e) {
+        $("apiTestStatus").textContent = "❌ 연결 실패: " + (e.message || "키를 확인해 주세요");
+      }
+      $("testApiBtn").disabled = false;
     });
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("refillHeartsBtn").addEventListener("click", () => {

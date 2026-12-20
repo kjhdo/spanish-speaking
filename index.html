@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.json?v=5">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=5">
+<link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
 
@@ -230,6 +230,7 @@
     <div id="freeTalkArea" class="stage-body hidden">
       <div class="ft-topic-bar">
         <span id="ftTopicLabel">주제: 오늘 하루</span>
+        <span id="ftAiStatus" class="mini-chip">AI 확인 중</span>
         <span id="ftTurnCounter">1 / 10</span>
       </div>
       <div id="chatLog" class="chat-log"></div>
@@ -284,9 +285,12 @@
     </div>
 
     <div class="setting-field">
-      <label for="apiKeyInput">Gemini API 키 (선택 — AI 자유 대화·변형 답 정밀 채점)</label>
-      <input id="apiKeyInput" type="password" placeholder="AIza... (브라우저에만 저장됨)" autocomplete="off">
-      <small>무료 키 발급: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a></small>
+      <label for="apiKeyInput">Gemini API 키 (AI 자유 대화·변형 답 정밀 채점)</label>
+      <div style="display:flex;gap:6px">
+        <input id="apiKeyInput" type="password" placeholder="AIza... (브라우저에만 저장됨)" autocomplete="off" style="flex:1">
+        <button id="testApiBtn" class="ghost-btn compact" type="button">연결 테스트</button>
+      </div>
+      <small id="apiTestStatus">무료 키 발급: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a></small>
     </div>
 
     <div class="setting-field">
@@ -315,7 +319,7 @@
   </div>
 </div>
 
-<script src="data.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="data.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>
