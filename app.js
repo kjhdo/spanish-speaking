@@ -38,6 +38,7 @@
       lastStudyDate: "",
       wrongNotes: [],
       scenarioStars: {},
+      watchedVideos: {},
       nextScenarioIdx: 0
     },
     safeJson(localStorage.getItem(STORE_KEY), {})
@@ -864,6 +865,59 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       btn.addEventListener("click", () => startScenario(sc.id, false));
       grid.appendChild(btn);
     });
+
+    // 오늘의 워밍업 추천 영상 + 8편 리스트
+    const videos = DATA.videos || [];
+    if (videos.length) {
+      const unwatched = videos.find((v) => !(state.watchedVideos && state.watchedVideos[v.id])) || videos[state.nextScenarioIdx % videos.length];
+      $("todayVideoTitle").textContent = unwatched.title;
+      const doneToday = !!(state.watchedVideos && state.watchedVideos[unwatched.id]);
+      $("todayVideoMeta").textContent = doneToday ? "✅ 완료" : `${unwatched.langTag} · ${unwatched.duration}`;
+      $("todayVideoBanner").dataset.vidId = unwatched.id;
+
+      const vList = $("videoList");
+      vList.innerHTML = "";
+      videos.forEach((v) => {
+        const done = !!(state.watchedVideos && state.watchedVideos[v.id]);
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "video-card";
+        card.innerHTML = `
+          <img class="video-thumb" src="https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg" alt="${escapeHtml(v.title)}" loading="lazy">
+          <div class="video-info">
+            <strong>${escapeHtml(v.title)}</strong>
+            <div class="video-meta-row">
+              <span class="video-lang-tag">${escapeHtml(v.langTag)}</span>
+              <span>${escapeHtml(v.channel)} · ${escapeHtml(v.duration)}</span>
+              ${done ? '<span class="video-done">✅</span>' : ""}
+            </div>
+          </div>
+        `;
+        card.addEventListener("click", () => openVideoModal(v));
+        vList.appendChild(card);
+      });
+    }
+  }
+
+  let activeVideo = null;
+  function openVideoModal(v) {
+    if (!v) return;
+    activeVideo = v;
+    $("vmTag").textContent = `${v.langTag} · ${v.level}`;
+    $("vmTitle").textContent = v.title;
+    $("vmChannel").textContent = `${v.channel} · ${v.duration}`;
+    $("vmSummary").textContent = v.summary;
+    $("vmYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
+    $("vmIframe").src = `https://www.youtube-nocookie.com/embed/${v.videoId}?rel=0&cc_load_policy=1`;
+    const already = !!(state.watchedVideos && state.watchedVideos[v.id]);
+    $("vmCompleteBtn").textContent = already ? "✅ 시청 완료됨" : "✅ 시청 완료 (+15 XP)";
+    $("videoModal").classList.remove("hidden");
+  }
+
+  function closeVideoModal() {
+    $("vmIframe").src = "";
+    $("videoModal").classList.add("hidden");
+    activeVideo = null;
   }
 
   /* ---------------- 루틴 진행 ---------------- */
@@ -1404,6 +1458,23 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       }
     });
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
+    $("todayVideoBanner").addEventListener("click", () => {
+      const id = $("todayVideoBanner").dataset.vidId;
+      const v = (DATA.videos || []).find((x) => x.id === id) || (DATA.videos || [])[0];
+      if (v) openVideoModal(v);
+    });
+    $("closeVideoBtn").addEventListener("click", () => closeVideoModal());
+    $("vmCompleteBtn").addEventListener("click", () => {
+      if (!activeVideo) return;
+      if (!state.watchedVideos) state.watchedVideos = {};
+      if (!state.watchedVideos[activeVideo.id]) {
+        state.watchedVideos[activeVideo.id] = todayStr();
+        addXp(15);
+      }
+      saveState();
+      closeVideoModal();
+      renderHome();
+    });
     $("refillHeartsBtn").addEventListener("click", () => {
       state.hearts = 5;
       saveState();

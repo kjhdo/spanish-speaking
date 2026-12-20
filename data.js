@@ -792,6 +792,89 @@ window.HABLA_DATA = {
     }
   ],
 
+  videos: [
+    {
+      id: "vid-qroo-its-me",
+      videoId: "IclGxyQfV70",
+      title: "스페인어에서는 \"It's Me\"라고 안 해요",
+      channel: "Spanish With Qroo Paul",
+      langTag: "EN 설명",
+      duration: "3:05",
+      level: "초급",
+      summary: "영어 직역 습관을 깨고 원어민처럼 'Soy yo' 등 자연스러운 스페인어 어순과 감각을 잡는 3분 핵심 강의입니다."
+    },
+    {
+      id: "vid-slow-restaurant",
+      videoId: "trOksNki-QQ",
+      title: "식당에서 자연스럽게 주문하는 초저속 스페인어",
+      channel: "Easy Slow Spanish Conversation",
+      langTag: "초저속 ES",
+      duration: "2:59",
+      level: "입문·초급",
+      summary: "천천히 또박또박 들려주는 식당 주문 실전 표현 모음. 상황 게임 '식당' 전에 귀를 트기에 딱 좋습니다."
+    },
+    {
+      id: "vid-cognates-1000",
+      videoId: "5YocqSelZjs",
+      title: "영어로 스페인어 단어 1,000개 익히는 12가지 규칙",
+      channel: "Lirica",
+      langTag: "EN 설명",
+      duration: "3:47",
+      level: "초급",
+      summary: "-tion → -ción처럼 이미 아는 영어 단어를 스페인어 어휘로 즉시 바꾸는 규칙을 4분 만에 정리합니다."
+    },
+    {
+      id: "vid-directions-tutor",
+      videoId: "NI963NCIZJM",
+      title: "스페인어로 길 묻고 방향 말하기 핵심 정리",
+      channel: "The Language Tutor",
+      langTag: "EN 설명",
+      duration: "3:43",
+      level: "초급",
+      summary: "직진·좌회전·우회전·근처 위치 표현을 영어 설명과 함께 깔끔하게 익힐 수 있습니다."
+    },
+    {
+      id: "vid-train-ticket",
+      videoId: "C84R2VqABRQ",
+      title: "기차표 사기 실전 대화 (느린 속도 & 보통 속도)",
+      channel: "Lingua Stories",
+      langTag: "느림+보통 ES",
+      duration: "2:03",
+      level: "입문·초급",
+      summary: "같은 대화를 먼저 천천히 듣고, 이어서 원어민 정상 속도로 다시 들으며 리스닝 감각을 올립니다."
+    },
+    {
+      id: "vid-roleplay-ali",
+      videoId: "7OU9_C1JnFs",
+      title: "초보자 인터랙티브 스페인어 롤플레이 회화",
+      channel: "Español con Ali",
+      langTag: "롤플레이 ES",
+      duration: "3:18",
+      level: "초급",
+      summary: "상대방 질문에 잠시 멈춤 구간에서 직접 소리 내어 대답해 보는 참여형 스페인어 회화 영상입니다."
+    },
+    {
+      id: "vid-a1-conversation",
+      videoId: "XS2XKkjrE9U",
+      title: "실생활 A1 스페인어 대화 & 필수 어휘",
+      channel: "Maria and Diego",
+      langTag: "A1 천천히 ES",
+      duration: "3:31",
+      level: "초급",
+      summary: "남녀 두 화자가 천천히 주고받는 일상 대화로 실제 억양과 리듬을 익히기 좋습니다."
+    },
+    {
+      id: "vid-greetings-101",
+      videoId: "SoPiuMh6lnQ",
+      title: "스페인어 인사 표현 기본 마스터",
+      channel: "SpanishPod101",
+      langTag: "EN 설명",
+      duration: "2:48",
+      level: "입문",
+      summary: "시간대별 인사와 격식/비격식 인사법을 영어로 친절하게 정리해 주는 3분 워밍업 영상입니다."
+    }
+  ],
+
   offlineFreeTalkReplies: [
     { es: "¡Qué interesante! ¿Y qué más hiciste o planeas hacer?", ko: "흥미롭네! 그리고 또 뭘 했거나 할 계획이야?" },
     { es: "¡Muy bien dicho! Cuéntame un poco más sobre eso.", ko: "아주 잘 말했어! 그거에 대해 조금만 더 들려줘." },

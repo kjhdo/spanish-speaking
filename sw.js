@@ -1,11 +1,11 @@
 /* HablaLab 서비스 워커 — 네트워크 우선, 오프라인 폴백 */
-const CACHE = "habla-v8";
+const CACHE = "habla-v9";
 const SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=8",
-  "./data.js?v=8",
-  "./app.js?v=8",
+  "./styles.css?v=9",
+  "./data.js?v=9",
+  "./app.js?v=9",
   "./manifest.json?v=2",
   "./icons/icon-192.png?v=2",
   "./icons/icon-512.png?v=2"
