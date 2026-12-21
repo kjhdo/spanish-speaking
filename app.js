@@ -49,9 +49,27 @@
     state.todayDate = todayStr();
   }
 
+  // 기존 오답 노트 중복 자동 정리 (정규화된 스페인어 문장 기준 1개만 유지)
+  function dedupeWrongNotes() {
+    if (!Array.isArray(state.wrongNotes)) { state.wrongNotes = []; return; }
+    const seen = new Set();
+    const clean = [];
+    for (const w of state.wrongNotes) {
+      const norm = normalizeEs(w && w.answerEs);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      clean.push({ ...w, key: norm });
+    }
+    if (clean.length !== state.wrongNotes.length) {
+      state.wrongNotes = clean;
+      saveState();
+    }
+  }
+
   const settings = Object.assign(
     {
       apiKey: "",
+      geminiModel: "",
       ttsRate: 0.9,
       autoPlayPartner: true,
       autoAdvance: true,
@@ -122,6 +140,23 @@
     return (2 * hit) / (wa.length + wb.length);
   }
 
+  function levenshtein(a, b) {
+    const m = a.length, n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    const dp = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= n; j++) {
+        const tmp = dp[j];
+        dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+        prev = tmp;
+      }
+    }
+    return dp[n];
+  }
+
   function isLocalMatch(input, item) {
     const normIn = normalizeEs(input);
     if (!normIn) return false;
@@ -131,7 +166,9 @@
       if (normIn === nc) return true;
       const inWords = normIn.split(" ").filter(Boolean);
       const cWords = nc.split(" ").filter(Boolean);
-      if (inWords.length >= cWords.length && similarityScore(normIn, nc) >= 0.95) return true;
+      // 철자 1~2글자 오타/STT 미세 오차는 즉시 로컬 정답 인정
+      if (inWords.length === cWords.length && nc.length >= 8 && levenshtein(normIn, nc) <= 2) return true;
+      if (inWords.length >= cWords.length && similarityScore(normIn, nc) >= 0.92) return true;
     }
     return false;
   }
@@ -687,24 +724,46 @@
     return list;
   }
 
-  async function callGeminiJson(prompt, apiKeyOverride, onProgress) {
+  async function callGeminiJson(prompt, apiKeyOverride, onProgress, opts = {}) {
     const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw new Error("NO_API_KEY");
-    const models = await discoverGeminiModels(key, onProgress);
+    const timeoutMs = opts.timeoutMs || 10000;
+    const maxTokens = opts.maxOutputTokens || 240;
+
+    // 캐시된 정상 모델이 있으면 ListModels 생략하고 바로 호출 (속도 대폭 개선)
+    let models = [];
+    if (!opts.forceDiscover && settings.geminiModel && key === settings.apiKey) {
+      models = [settings.geminiModel];
+    } else {
+      models = await discoverGeminiModels(key, onProgress);
+    }
+
     let lastErr = null;
     for (let i = 0; i < models.length; i++) {
       const model = models[i];
       if (onProgress) onProgress(`🔄 ${model} 연결 중 (${i + 1}/${models.length})…`);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-        const res = await fetchWithTimeout(url, {
+        const genCfg = {
+          responseMimeType: "application/json",
+          temperature: 0.4,
+          maxOutputTokens: maxTokens
+        };
+        // 빠른 응답을 위해 thinking 비활성화 시도 (미지원 모델이면 400 시 thinkingConfig 없이 1회 재시도)
+        const doPost = (withThinkingZero) => fetchWithTimeout(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0.6 }
+            generationConfig: withThinkingZero
+              ? Object.assign({}, genCfg, { thinkingConfig: { thinkingBudget: 0 } })
+              : genCfg
           })
-        }, 12000);
+        }, timeoutMs);
+
+        let res = await doPost(true);
+        if (res.status === 400) res = await doPost(false);
+
         if (!res.ok) {
           let errMsg = `HTTP ${res.status}`;
           try {
@@ -713,11 +772,20 @@
           } catch {}
           lastErr = new Error(`${model} ${errMsg}`);
           if (res.status === 401 || res.status === 403) throw lastErr;
+          // 캐시 모델이 실패하면 전체 탐색으로 폴백
+          if (!opts.forceDiscover && models.length === 1) {
+            settings.geminiModel = "";
+            return await callGeminiJson(prompt, apiKeyOverride, onProgress, Object.assign({}, opts, { forceDiscover: true }));
+          }
           continue;
         }
         const data = await res.json();
         const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
         if (resolvedGeminiModels) resolvedGeminiModels.active = model;
+        if (key === settings.apiKey && settings.geminiModel !== model) {
+          settings.geminiModel = model;
+          saveSettings();
+        }
         return extractJson(txt);
       } catch (e) {
         lastErr = e;
@@ -730,13 +798,10 @@
   async function aiGradeVariant(userInput, item) {
     if (!settings.apiKey) return null;
     try {
-      const prompt = `You are a friendly Spanish conversation tutor for a Korean learner.
-Intended Korean meaning: "${item.promptKo || item.ko}"
-Reference Spanish answer: "${item.answerEs || item.es}"
-Learner's Spanish input: "${userInput}"
-Decide if the learner's Spanish naturally and accurately conveys the intended meaning (minor missing accents or polite/casual variation like tú/usted is acceptable).
-Return JSON ONLY: {"accept": boolean, "corrected": "natural Spanish sentence", "feedbackKo": "1 short Korean sentence"}`;
-      return await callGeminiJson(prompt);
+      const prompt = `Spanish tutor. Meaning: "${item.promptKo || item.ko}". Ref: "${item.answerEs || item.es}". User: "${userInput}".
+Accept if natural Spanish with same meaning (minor accent/tú-usted diff ok).
+JSON ONLY: {"accept":boolean,"corrected":"Spanish","feedbackKo":"short Korean"}`;
+      return await callGeminiJson(prompt, null, null, { timeoutMs: 4500, maxOutputTokens: 110 });
     } catch {
       return null;
     }
@@ -1134,7 +1199,9 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       return handleCorrect(item, "정확하게 표현했어요!");
     }
 
-    if (settings.apiKey) {
+    // 타일·빈칸 모드는 로컬 즉시 채점 (0ms). 말하기/타이핑에서 2단어 이상 변형 문장일 때만 빠른 AI 채점 호출
+    const wordCount = normalizeEs(userText).split(" ").filter(Boolean).length;
+    if (settings.apiKey && (session.currentMode === "type" || session.currentMode === "speak") && wordCount >= 2) {
       $("checkBtn").disabled = true;
       $("checkBtn").textContent = "채점…";
       const aiRes = await aiGradeVariant(userText, item);
@@ -1157,8 +1224,10 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     session.earnedXp += xpGain;
     addXp(xpGain);
 
-    if (item.isReviewItem && item.key) {
-      state.wrongNotes = state.wrongNotes.filter((w) => w.key !== item.key);
+    // 오답 복습 성공 시 정규화 문장 기준으로 중복 포함 전부 삭제
+    if (item.isReviewItem) {
+      const targetNorm = normalizeEs(item.answerEs);
+      state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== targetNorm);
       saveState();
     }
 
@@ -1178,10 +1247,11 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     state.hearts = Math.max(0, state.hearts - 1);
     $("playHearts").textContent = state.hearts;
 
-    const key = item.key || `${session.kind}:${normalizeEs(item.answerEs)}`;
-    if (!state.wrongNotes.some((w) => w.key === key)) {
+    // 정규화된 스페인어 정답 기준으로 중복 저장 원천 차단
+    const normKey = normalizeEs(item.answerEs);
+    if (normKey && !state.wrongNotes.some((w) => normalizeEs(w.answerEs) === normKey)) {
       state.wrongNotes.unshift({
-        key, partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
+        key: normKey, partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
         promptKo: item.promptKo || "", answerEs: item.answerEs, alts: item.alts || [],
         hint: item.hint || item.usage || ""
       });
@@ -1500,6 +1570,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("autoTtsToggle").textContent = on ? "🔊" : "🔇";
   }
 
+  dedupeWrongNotes();
   renderFullKeyboard();
   bindEvents();
   syncAutoTtsBtn();
