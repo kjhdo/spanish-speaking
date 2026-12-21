@@ -1,15 +1,17 @@
-/* HablaLab v5 — 원스크린 음성 우선 스페인어 회화 엔진
-   - 100dvh 고정 레이아웃 + 하단 도크/슬라이드업 결과 시트 (화면 출렁임 0)
-   - 5초 침묵 대기 음성 인식 + 정답 시 원어민 음성(es-ES) 재생 후 부드러운 자동 전환
-   - 말하기 화면에서 거대 가상 키보드 제거 → 입력/수정 시 1줄 스페인어 특수문자 바 + 접이식 풀자판 */
+/* HablaLab 2.0 — 14일 연결형 스페인어 회화 엔진
+   - 어제(Day N-1) 복습 3문장 → 오늘 새 패턴 4개 → 방금 배운 패턴 실전 대화 4턴 → AI 미니 자유 대화 5턴
+   - 수준별(입문 A1 / 초급 A2 / 중급 B1) 문장 자동 조절
+   - Day 완료 시 자동으로 Day N+1 진급 + 누적 습득 문장 기록
+   - 안정적인 Gemini REST 호출(오류 투명 표시 + 모델 자동 탐색·캐시) */
 
 (function () {
   "use strict";
 
   const DATA = window.HABLA_DATA;
-  const STORE_KEY = "habla.state.v1";
-  const ROUTINE_KEY = "habla.routine.v1";
+  const STORE_KEY = "habla.v2.state";
+  const LEGACY_STORE_KEY = "habla.state.v1";
   const SETTINGS_KEY = "habla.settings.v1";
+  const PROGRESS_KEY = "habla.v2.progress";
   const DAILY_GOAL_XP = 150;
   const SILENCE_MS = 5000;
 
@@ -24,23 +26,24 @@
     try { return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
   }
 
-  /* ---------------- 저장소 ---------------- */
+  /* ---------------- 상태 (기존 v1 기록 자연 승계) ---------------- */
+  const legacy = safeJson(localStorage.getItem(LEGACY_STORE_KEY), {});
   const state = Object.assign(
     {
-      hearts: 5,
+      level: "a1",
+      currentDay: 1,
+      completedDays: {},      // { 1: "2026-12-22" }
+      learnedPatterns: {},    // { "d1-p1": true }
+      hearts: legacy.hearts ?? 5,
       combo: 0,
-      maxCombo: 0,
-      xp: 0,
-      todayXp: 0,
+      xp: legacy.xp || 0,
+      todayXp: legacy.todayDate === todayStr() ? (legacy.todayXp || 0) : 0,
       todayDate: todayStr(),
-      stars: 0,
-      streak: 0,
-      lastStudyDate: "",
+      stars: legacy.stars || 0,
+      streak: legacy.streak || 0,
+      lastStudyDate: legacy.lastStudyDate || "",
       wrongNotes: [],
-      scenarioStars: {},
-      watchedVideos: {},
-      masteredExprIds: {},
-      nextScenarioIdx: 0
+      watchedVideos: legacy.watchedVideos || {}
     },
     safeJson(localStorage.getItem(STORE_KEY), {})
   );
@@ -50,28 +53,10 @@
     state.todayDate = todayStr();
   }
 
-  // 기존 오답 노트 중복 자동 정리 (정규화된 스페인어 문장 기준 1개만 유지)
-  function dedupeWrongNotes() {
-    if (!Array.isArray(state.wrongNotes)) { state.wrongNotes = []; return; }
-    const seen = new Set();
-    const clean = [];
-    for (const w of state.wrongNotes) {
-      const norm = normalizeEs(w && w.answerEs);
-      if (!norm || seen.has(norm)) continue;
-      seen.add(norm);
-      clean.push({ ...w, key: norm });
-    }
-    if (clean.length !== state.wrongNotes.length) {
-      state.wrongNotes = clean;
-      saveState();
-    }
-  }
-
   const settings = Object.assign(
     {
       apiKey: "",
       geminiModel: "",
-      geminiFastModel: "",
       ttsRate: 0.9,
       autoPlayPartner: true,
       autoAdvance: true,
@@ -80,23 +65,22 @@
     safeJson(localStorage.getItem(SETTINGS_KEY), {})
   );
 
-  let routine = safeJson(localStorage.getItem(ROUTINE_KEY), null);
+  // 진행 중 Day 이어하기 체크포인트
+  let savedProgress = safeJson(localStorage.getItem(PROGRESS_KEY), null);
   let autoAdvanceTimer = null;
-
-  function cancelAutoAdvance() {
-    if (autoAdvanceTimer) {
-      clearTimeout(autoAdvanceTimer);
-      autoAdvanceTimer = null;
-    }
-  }
 
   function saveState() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {} }
   function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} }
-  function saveRoutine() {
+  function saveProgress(p) {
+    savedProgress = p;
     try {
-      if (routine) localStorage.setItem(ROUTINE_KEY, JSON.stringify(routine));
-      else localStorage.removeItem(ROUTINE_KEY);
+      if (p) localStorage.setItem(PROGRESS_KEY, JSON.stringify(p));
+      else localStorage.removeItem(PROGRESS_KEY);
     } catch {}
+  }
+
+  function cancelAutoAdvance() {
+    if (autoAdvanceTimer) { clearTimeout(autoAdvanceTimer); autoAdvanceTimer = null; }
   }
 
   function touchStreak() {
@@ -110,14 +94,22 @@
     saveState();
   }
 
-  function addXp(amount) {
-    state.xp += amount;
-    state.todayXp += amount;
+  function addXp(n) {
+    state.xp += n;
+    state.todayXp += n;
     touchStreak();
     saveState();
   }
 
-  /* ---------------- 텍스트 정규화 & 매칭 ---------------- */
+  function esFor(pattern) {
+    return (pattern && (pattern[state.level] || pattern.a1)) || "";
+  }
+
+  function getDayObj(dayNum) {
+    return DATA.days.find((d) => d.day === dayNum) || DATA.days[0];
+  }
+
+  /* ---------------- 텍스트 정규화 & 로컬 매칭 ---------------- */
   function normalizeEs(s) {
     return String(s || "")
       .toLowerCase()
@@ -128,18 +120,15 @@
       .trim();
   }
 
-  function tokenizeEs(s) {
-    return String(s || "").trim().split(/\s+/).filter(Boolean);
-  }
-
-  function similarityScore(a, b) {
-    const wa = normalizeEs(a).split(" ").filter(Boolean);
-    const wb = normalizeEs(b).split(" ").filter(Boolean);
-    if (!wa.length || !wb.length) return 0;
-    const setB = new Set(wb);
-    let hit = 0;
-    for (const w of wa) if (setB.has(w)) hit++;
-    return (2 * hit) / (wa.length + wb.length);
+  function canonicalizeVariants(s) {
+    return normalizeEs(s)
+      .replace(/\b(me gustaria|quisiera|querria)\b/g, "quiero")
+      .replace(/\b(disculpe|disculpa|perdona|perdone)\b/g, "perdon")
+      .replace(/\b(buenos dias|buenas tardes|buenas noches|buenas)\b/g, "hola")
+      .replace(/\b(muchisimas gracias|muchas gracias)\b/g, "gracias")
+      .replace(/\b(puedes|podria|podrias)\b/g, "puede")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   function levenshtein(a, b) {
@@ -159,32 +148,44 @@
     return dp[n];
   }
 
-  function canonicalizeVariants(s) {
-    return normalizeEs(s)
-      .replace(/\b(me gustaria|quisiera|querria)\b/g, "quiero")
-      .replace(/\b(disculpe|disculpa|perdona)\b/g, "perdon")
-      .replace(/\b(buenos dias|buenas tardes|buenas noches|buenas)\b/g, "hola")
-      .replace(/\b(muchisimas gracias|muchas gracias)\b/g, "gracias")
-      .replace(/\b(puedes|podria|podrias)\b/g, "puede")
-      .replace(/\s+/g, " ")
-      .trim();
+  function similarityScore(a, b) {
+    const wa = normalizeEs(a).split(" ").filter(Boolean);
+    const wb = normalizeEs(b).split(" ").filter(Boolean);
+    if (!wa.length || !wb.length) return 0;
+    const setB = new Set(wb);
+    let hit = 0;
+    for (const w of wa) if (setB.has(w)) hit++;
+    return (2 * hit) / (wa.length + wb.length);
   }
 
   function isLocalMatch(input, item) {
     const normIn = normalizeEs(input);
     if (!normIn) return false;
     const varIn = canonicalizeVariants(input);
-    const candidates = [item.answerEs || item.es, ...(item.alts || [])].filter(Boolean);
+    const candidates = [item.answerEs, item.a1, item.a2, item.b1, ...(item.alts || [])].filter(Boolean);
     for (const c of candidates) {
       const nc = normalizeEs(c);
       const vc = canonicalizeVariants(c);
       if (normIn === nc || varIn === vc) return true;
-      const inWords = normIn.split(" ").filter(Boolean);
-      const cWords = nc.split(" ").filter(Boolean);
-      if (inWords.length === cWords.length && nc.length >= 8 && levenshtein(normIn, nc) <= 2) return true;
-      if (inWords.length >= cWords.length && similarityScore(varIn, vc) >= 0.88) return true;
+      const inW = normIn.split(" ").filter(Boolean);
+      const cW = nc.split(" ").filter(Boolean);
+      if (inW.length === cW.length && nc.length >= 6 && levenshtein(normIn, nc) <= 2) return true;
+      if (inW.length >= cW.length && similarityScore(varIn, vc) >= 0.88) return true;
     }
     return false;
+  }
+
+  function dedupeWrongNotes() {
+    if (!Array.isArray(state.wrongNotes)) { state.wrongNotes = []; return; }
+    const seen = new Set();
+    const out = [];
+    for (const w of state.wrongNotes) {
+      const k = normalizeEs(w && w.answerEs);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push({ ...w, key: k });
+    }
+    if (out.length !== state.wrongNotes.length) { state.wrongNotes = out; saveState(); }
   }
 
   /* ---------------- TTS (es-ES) ---------------- */
@@ -204,55 +205,201 @@
 
   function speakEs(text, onDone) {
     if (!text || !("speechSynthesis" in window)) {
-      if (onDone) setTimeout(onDone, 900);
+      if (onDone) setTimeout(onDone, 800);
       return;
     }
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      if (onDone) onDone();
-    };
+    let doneFlag = false;
+    const finish = () => { if (!doneFlag) { doneFlag = true; if (onDone) onDone(); } };
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       u.lang = "es-ES";
       if (esVoice) u.voice = esVoice;
       u.rate = Number(settings.ttsRate) || 0.9;
-      u.onend = done;
-      u.onerror = done;
+      u.onend = finish;
+      u.onerror = finish;
       window.speechSynthesis.speak(u);
-      // 일부 모바일 브라우저에서 onend 미발생 대비 폴백
-      const estMs = Math.max(1800, Math.min(5500, text.length * 95));
-      if (onDone) setTimeout(done, estMs);
+      if (onDone) setTimeout(finish, Math.max(1600, Math.min(5000, text.length * 95)));
     } catch {
-      done();
+      finish();
     }
   }
 
-  /* ---------------- 음성 인식 (5초 침묵 대기, 조기 종료 방지) ---------------- */
+  /* ---------------- 안정적인 Gemini REST 클라이언트 ---------------- */
+  let cachedModelList = null;
+
+  async function fetchWithTimeout(url, opts = {}, ms = 9000) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error(`응답 시간 초과(${Math.round(ms / 1000)}초)`);
+      throw e;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  function extractJson(text) {
+    const cleaned = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const s = cleaned.indexOf("{");
+    const e = cleaned.lastIndexOf("}");
+    if (s !== -1 && e > s) return JSON.parse(cleaned.slice(s, e + 1));
+    return JSON.parse(cleaned);
+  }
+
+  async function listAvailableModels(key, onProgress) {
+    if (cachedModelList && cachedModelList.key === key && cachedModelList.models.length) {
+      return cachedModelList.models;
+    }
+    if (onProgress) onProgress("🔄 사용 가능한 Gemini 모델 확인 중…");
+    const res = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {}, 8000);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { const j = await res.json(); if (j?.error?.message) msg += `: ${j.error.message.slice(0, 70)}`; } catch {}
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    const all = (data.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => String(m.name || "").replace(/^models\//, ""))
+      .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research|thinking|live|native/i.test(n));
+
+    // 빠르고 안정적인 flash-lite / flash 우선 (thinking 없는 빠른 응답 우선)
+    const score = (n) => {
+      let s = 0;
+      if (/flash-lite/i.test(n)) s += 130;
+      else if (/flash/i.test(n)) s += 100;
+      if (/preview|exp/i.test(n)) s -= 20;
+      const v = n.match(/gemini-(\d+(?:\.\d+)?)/i);
+      if (v) s += parseFloat(v[1]) * 12;
+      return s;
+    };
+    const models = all.sort((a, b) => score(b) - score(a)).slice(0, 4);
+    if (!models.length) throw new Error("사용 가능한 Gemini 모델 없음");
+    cachedModelList = { key, models };
+    return models;
+  }
+
+  async function callGemini(prompt, keyOverride, onProgress, timeoutMs = 8000) {
+    const key = (keyOverride ?? settings.apiKey ?? "").trim();
+    if (!key) throw new Error("API 키 미입력");
+
+    let models = [];
+    if (!keyOverride && settings.geminiModel) {
+      models = [settings.geminiModel];
+    } else {
+      models = await listAvailableModels(key, onProgress);
+    }
+
+    let lastErr = null;
+    for (let i = 0; i < models.length; i++) {
+      const m = models[i];
+      if (onProgress) onProgress(`🔄 ${m} 연결 중 (${i + 1}/${models.length})…`);
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`;
+        // 가장 호환성 높은 표준 페이로드 (모델별 thinkingConfig 오류 원천 차단)
+        const body = {
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 220 }
+        };
+        const res = await fetchWithTimeout(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }, timeoutMs);
+
+        if (!res.ok) {
+          let errText = `HTTP ${res.status}`;
+          try { const j = await res.json(); if (j?.error?.message) errText += `: ${j.error.message.slice(0, 70)}`; } catch {}
+          lastErr = new Error(`${m} ${errText}`);
+          if (res.status === 401 || res.status === 403) throw lastErr;
+          // 캐시된 모델이 실패하면 전체 목록으로 1회 재탐색
+          if (!keyOverride && models.length === 1) {
+            settings.geminiModel = "";
+            saveSettings();
+            cachedModelList = null;
+            return await callGemini(prompt, key, onProgress, timeoutMs);
+          }
+          continue;
+        }
+        const data = await res.json();
+        const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        const parsed = extractJson(txt);
+        if (key === settings.apiKey && settings.geminiModel !== m) {
+          settings.geminiModel = m;
+          saveSettings();
+        }
+        return { parsed, model: m };
+      } catch (e) {
+        lastErr = e;
+        if (String(e.message || "").match(/HTTP (401|403)/)) throw e;
+      }
+    }
+    throw lastErr || new Error("Gemini 연결 실패");
+  }
+
+  async function aiGradeVariant(userInput, item) {
+    if (!settings.apiKey) return { ok: false, error: "API 키 없음" };
+    try {
+      const prompt = `Spanish tutor. Korean meaning: "${item.promptKo}". Target: "${item.answerEs}". User said: "${userInput}".
+Accept if natural Spanish expressing the same meaning (ignore missing accents or polite/casual difference).
+Reply with raw JSON only: {"accept":true/false,"corrected":"natural Spanish","feedbackKo":"1 short Korean sentence"}`;
+      const { parsed } = await callGemini(prompt, null, null, 6000);
+      return { ok: true, data: parsed };
+    } catch (e) {
+      return { ok: false, error: e.message || "연결 오류" };
+    }
+  }
+
+  async function aiFreeTalkReply(userText, history, dayObj, turnNum) {
+    if (!settings.apiKey) {
+      const fb = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
+      return {
+        isFallback: true,
+        correctionEs: "",
+        correctionKo: "⚠️ API 키가 없어 기본 응답 모드입니다 (설정 ⚙️에서 입력 가능)",
+        replyEs: fb.es,
+        replyKo: fb.ko
+      };
+    }
+    try {
+      const hist = history.slice(-8).map((h) => `${h.role === "ai" ? "Partner" : "User"}: ${h.es}`).join("\n");
+      const todayPats = dayObj.patterns.map((p) => esFor(p)).join(" | ");
+      const prompt = `Warm Spanish partner (Spain Spanish, level ${state.level.toUpperCase()} — keep reply VERY short and easy!).
+Lesson topic: "${dayObj.title}". Today's patterns: ${todayPats}.
+Turn ${turnNum}/5.
+Conversation:
+${hist}
+RULES:
+1. Directly reply to what the User JUST said ("${userText}")! Never ignore their words.
+2. Keep replyEs to 1 short, easy Spanish sentence matching level ${state.level.toUpperCase()}.
+3. If User's Spanish is natural, leave correctionEs "" and praise briefly in Korean (correctionKo). Otherwise give a natural Spanish correction in correctionEs + 1 short Korean tip in correctionKo.
+Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","replyKo":""}`;
+      const { parsed } = await callGemini(prompt, null, null, 9000);
+      if (!parsed || !parsed.replyEs) throw new Error("빈 응답");
+      return parsed;
+    } catch (e) {
+      const fb = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
+      return {
+        isFallback: true,
+        correctionEs: "",
+        correctionKo: `⚠️ Gemini 오류(${e.message}) — 설정 ⚙️에서 [연결 테스트]로 확인해 주세요.`,
+        replyEs: fb.es,
+        replyKo: fb.ko
+      };
+    }
+  }
+
+  /* ---------------- 음성 인식 (5초 침묵 대기) ---------------- */
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  const voice = {
-    rec: null,
-    active: false,
-    target: "turn",
-    committed: "",
-    interim: "",
-    hasSpoken: false,
-    lastSpeechAt: 0,
-    rafId: null
-  };
+  const voice = { rec: null, active: false, target: "turn", committed: "", interim: "", hasSpoken: false, lastSpeechAt: 0, rafId: null };
 
   function startVoice(target) {
-    if (!SpeechRec) {
-      alert("이 브라우저에서는 음성 인식을 지원하지 않습니다. Chrome 또는 Safari 최신 버전에서 이용해 주세요.");
-      return;
-    }
+    if (!SpeechRec) { alert("이 브라우저에서는 음성 인식을 지원하지 않습니다."); return; }
     cancelAutoAdvance();
-    if (voice.active) {
-      stopVoice(true);
-      return;
-    }
+    if (voice.active) { stopVoice(true); return; }
     if (target === "turn" && session.answered) {
       session.answered = false;
       $("resultSheet").classList.add("hidden");
@@ -264,7 +411,6 @@
     voice.interim = "";
     voice.hasSpoken = false;
     voice.lastSpeechAt = Date.now();
-
     if (target === "turn") {
       $("speakBubble").classList.add("active");
       $("speakText").textContent = "듣는 중… 천천히 말씀하세요";
@@ -283,141 +429,97 @@
       rec.lang = "es-ES";
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 3;
-
-      let instanceText = "";
+      let instText = "";
 
       rec.onresult = (e) => {
-        let fullFinal = "";
-        let fullInterim = "";
+        let f = "", inter = "";
         for (let i = 0; i < e.results.length; i++) {
           const r = e.results[i];
           const t = (r[0] && r[0].transcript) || "";
-          if (r.isFinal) fullFinal += " " + t;
-          else fullInterim += " " + t;
+          if (r.isFinal) f += " " + t; else inter += " " + t;
         }
-        instanceText = (fullFinal + " " + fullInterim).replace(/\s+/g, " ").trim();
-        if (instanceText) {
-          voice.hasSpoken = true;
-          voice.lastSpeechAt = Date.now();
-        }
-        const combined = (voice.committed + " " + instanceText).replace(/\s+/g, " ").trim();
-        voice.interim = instanceText;
+        instText = (f + " " + inter).replace(/\s+/g, " ").trim();
+        if (instText) { voice.hasSpoken = true; voice.lastSpeechAt = Date.now(); }
+        const combined = (voice.committed + " " + instText).replace(/\s+/g, " ").trim();
+        voice.interim = instText;
         onVoiceTranscript(combined, false);
       };
 
       rec.onerror = (e) => {
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           stopVoice(false);
-          alert("마이크 권한이 필요합니다. 브라우저 주소창에서 마이크를 허용해 주세요.");
+          alert("마이크 권한을 허용해 주세요.");
         }
       };
 
       rec.onend = () => {
-        if (instanceText) {
-          voice.committed = (voice.committed + " " + instanceText).replace(/\s+/g, " ").trim();
-          voice.interim = "";
-          instanceText = "";
-        }
-        if (voice.active) {
-          setTimeout(() => {
-            if (voice.active) spawnRecognition();
-          }, 150);
-        }
+        if (instText) { voice.committed = (voice.committed + " " + instText).replace(/\s+/g, " ").trim(); voice.interim = ""; instText = ""; }
+        if (voice.active) setTimeout(() => { if (voice.active) spawnRecognition(); }, 150);
       };
 
       voice.rec = rec;
       rec.start();
-    } catch {
-      stopVoice(false);
-    }
+    } catch { stopVoice(false); }
   }
 
   function startSilenceLoop() {
     if (voice.rafId) cancelAnimationFrame(voice.rafId);
     const tick = () => {
       if (!voice.active) return;
-      const elapsed = Date.now() - voice.lastSpeechAt;
       const limit = voice.hasSpoken ? SILENCE_MS : SILENCE_MS + 3000;
-      const remain = Math.max(0, limit - elapsed);
-
-      if (voice.target === "turn") {
-        $("micTimer").textContent = (remain / 1000).toFixed(1) + "s";
-      } else {
-        $("ftMicTimer").textContent = (remain / 1000).toFixed(1) + "s";
-      }
-
-      if (remain <= 0) {
-        stopVoice(true);
-        return;
-      }
+      const remain = Math.max(0, limit - (Date.now() - voice.lastSpeechAt));
+      const sec = (remain / 1000).toFixed(1) + "s";
+      if (voice.target === "turn") $("micTimer").textContent = sec;
+      else $("ftMicTimer").textContent = sec;
+      if (remain <= 0) { stopVoice(true); return; }
       voice.rafId = requestAnimationFrame(tick);
     };
     voice.rafId = requestAnimationFrame(tick);
   }
 
   function stopVoice(finalize) {
-    const wasActive = voice.active;
+    const was = voice.active;
     voice.active = false;
     if (voice.rafId) cancelAnimationFrame(voice.rafId);
     voice.rafId = null;
-    if (voice.rec) {
-      try { voice.rec.onend = null; voice.rec.stop(); } catch {}
-      voice.rec = null;
-    }
+    if (voice.rec) { try { voice.rec.onend = null; voice.rec.stop(); } catch {} voice.rec = null; }
     updateVoiceUi(false);
     $("speakBubble").classList.remove("active");
-    if (wasActive && finalize) {
+    if (was && finalize) {
       const combined = (voice.committed + " " + voice.interim).replace(/\s+/g, " ").trim();
       if (combined) onVoiceTranscript(combined, true);
-      else if (voice.target === "turn" && !$("answerInput").value.trim()) {
-        $("speakText").textContent = "아래 마이크를 누르고 천천히 스페인어로 말해 보세요";
-        $("speakText").classList.add("placeholder");
-      }
+      else if (voice.target === "turn" && !$("answerInput").value.trim()) updateSpeakBubble("");
     }
   }
 
-  function updateVoiceUi(listening) {
+  function updateVoiceUi(on) {
     if (voice.target === "turn") {
-      $("micBtn").classList.toggle("listening", listening);
-      $("micLabel").textContent = listening ? "듣는 중…" : "말하기";
-      $("micTimer").classList.toggle("hidden", !listening);
+      $("micBtn").classList.toggle("listening", on);
+      $("micLabel").textContent = on ? "듣는 중…" : "말하기";
+      $("micTimer").classList.toggle("hidden", !on);
     } else {
-      $("ftMicBtn").classList.toggle("listening", listening);
-      $("ftMicTimer").classList.toggle("hidden", !listening);
+      $("ftMicBtn").classList.toggle("listening", on);
+      $("ftMicTimer").classList.toggle("hidden", !on);
     }
   }
 
   function onVoiceTranscript(text, isFinal) {
     if (!text) return;
-    if (voice.target === "freetalk") {
-      $("ftInput").value = text;
-      return;
-    }
+    if (voice.target === "freetalk") { $("ftInput").value = text; return; }
     const item = currentTurnItem();
     if (!item || session.answered) return;
 
     $("answerInput").value = text;
     updateSpeakBubble(text);
-
-    if (session.currentMode === "tiles") {
-      applySpeechToTiles(text);
-    } else if (session.currentMode === "fill" && item.blankAnswer) {
-      renderFillPreview(item, text);
-    }
+    if (session.currentMode === "tiles") applySpeechToTiles(text);
     syncCheckBtn();
 
-    // 정답 문장 말하면 즉시 정답!
     if (isLocalMatch(text, item)) {
       stopVoice(false);
       handleCorrect(item, "🎙️ 말하기로 바로 맞혔어요!");
       return;
     }
-
-    // 오인식 시 하트 차감 없이 확인/수정 후 채점 가능
-    if (isFinal) {
-      $("speakBubbleTools").classList.remove("hidden");
-    }
+    if (isFinal) $("speakBubbleTools").classList.remove("hidden");
   }
 
   function updateSpeakBubble(text) {
@@ -428,7 +530,7 @@
       $("speakBubble").classList.add("has-text");
       $("speakBubbleTools").classList.remove("hidden");
     } else {
-      $("speakText").textContent = "아래 마이크를 누르고 천천히 스페인어로 말해 보세요";
+      $("speakText").textContent = "아래 마이크를 누르고 천천히 말해 보세요";
       $("speakText").classList.add("placeholder");
       $("speakBubble").classList.remove("has-text");
       $("speakBubbleTools").classList.add("hidden");
@@ -436,16 +538,11 @@
   }
 
   function syncCheckBtn() {
-    let hasInput = false;
-    if (session.currentMode === "tiles") {
-      hasInput = tiles.placed.length > 0;
-    } else {
-      hasInput = $("answerInput").value.trim().length > 0;
-    }
-    $("checkBtn").disabled = !hasInput;
+    const ok = session.currentMode === "tiles" ? tiles.placed.length > 0 : $("answerInput").value.trim().length > 0;
+    $("checkBtn").disabled = !ok;
   }
 
-  /* ---------------- 컴팩트 스페인어 특수문자 바 + 접이식 풀자판 ---------------- */
+  /* ---------------- 스페인어 자판 & 타일 (터치 드래그) ---------------- */
   const KB_ROWS = [
     ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
     ["a", "s", "d", "f", "g", "h", "j", "k", "l", "ñ"],
@@ -454,49 +551,38 @@
   ];
   let kbShift = false;
 
-  function insertAtCursor(inputEl, ch) {
-    const start = inputEl.selectionStart ?? inputEl.value.length;
-    const end = inputEl.selectionEnd ?? inputEl.value.length;
-    inputEl.value = inputEl.value.slice(0, start) + ch + inputEl.value.slice(end);
-    const nextPos = start + ch.length;
-    try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
-    inputEl.dispatchEvent(new Event("input"));
+  function insertAtCursor(el, ch) {
+    const s = el.selectionStart ?? el.value.length;
+    const e = el.selectionEnd ?? el.value.length;
+    el.value = el.value.slice(0, s) + ch + el.value.slice(e);
+    try { el.setSelectionRange(s + ch.length, s + ch.length); } catch {}
+    el.dispatchEvent(new Event("input"));
   }
 
   function renderFullKeyboard() {
-    const container = $("spanishKeyboard");
-    const inputEl = $("answerInput");
-    container.innerHTML = "";
+    const c = $("spanishKeyboard");
+    const inp = $("answerInput");
+    c.innerHTML = "";
     KB_ROWS.forEach((row) => {
-      const rowEl = document.createElement("div");
-      rowEl.className = "kb-row";
+      const rEl = document.createElement("div");
+      rEl.className = "kb-row";
       row.forEach((k) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "kb-key";
-        if (k === "⇧" || k === "⌫" || k === "지우기") btn.classList.add("wide");
-        if (k === "스페이스") btn.classList.add("space");
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "kb-key" + (["⇧", "⌫", "지우기"].includes(k) ? " wide" : "") + (k === "스페이스" ? " space" : "");
         const disp = kbShift && k.length === 1 && /[a-zñ]/.test(k) ? k.toUpperCase() : k;
-        btn.textContent = disp;
-        btn.addEventListener("click", () => {
-          if (k === "⇧") {
-            kbShift = !kbShift;
-            renderFullKeyboard();
-            return;
-          }
-          if (k === "⌫") inputEl.value = inputEl.value.slice(0, -1);
-          else if (k === "지우기") inputEl.value = "";
-          else if (k === "스페이스") insertAtCursor(inputEl, " ");
-          else {
-            insertAtCursor(inputEl, disp);
-            if (kbShift) { kbShift = false; renderFullKeyboard(); }
-            return;
-          }
-          inputEl.dispatchEvent(new Event("input"));
+        b.textContent = disp;
+        b.addEventListener("click", () => {
+          if (k === "⇧") { kbShift = !kbShift; renderFullKeyboard(); return; }
+          if (k === "⌫") inp.value = inp.value.slice(0, -1);
+          else if (k === "지우기") inp.value = "";
+          else if (k === "스페이스") insertAtCursor(inp, " ");
+          else { insertAtCursor(inp, disp); if (kbShift) { kbShift = false; renderFullKeyboard(); } return; }
+          inp.dispatchEvent(new Event("input"));
         });
-        rowEl.appendChild(btn);
+        rEl.appendChild(b);
       });
-      container.appendChild(rowEl);
+      c.appendChild(rEl);
     });
   }
 
@@ -507,13 +593,11 @@
     $("fullKbToggleBtn").textContent = show ? "기기" : "자판";
   }
 
-  /* ---------------- 타일 빌더 (터치 Pointer Events 드래그 + 삽입 커서) ---------------- */
   const tiles = { pool: [], placed: [], insertPos: 0 };
 
   function initTilesForItem(item) {
-    const words = tokenizeEs(item.answerEs || item.es);
-    const extras = (item.distractors || []).slice(0, 3);
-    const all = [...words, ...extras].map((word, idx) => ({ id: idx, word, used: false }));
+    const words = String(item.answerEs || "").trim().split(/\s+/).filter(Boolean);
+    const all = words.map((word, idx) => ({ id: idx, word, used: false }));
     for (let i = all.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [all[i], all[j]] = [all[j], all[i]];
@@ -524,16 +608,13 @@
     renderTiles();
   }
 
-  function applySpeechToTiles(transcript) {
-    const spoken = normalizeEs(transcript).split(" ").filter(Boolean);
+  function applySpeechToTiles(txt) {
+    const spoken = normalizeEs(txt).split(" ").filter(Boolean);
     tiles.pool.forEach((p) => { p.used = false; });
     tiles.placed = [];
     for (const sw of spoken) {
       const hit = tiles.pool.find((p) => !p.used && normalizeEs(p.word) === sw);
-      if (hit) {
-        hit.used = true;
-        tiles.placed.push({ id: hit.id, word: hit.word });
-      }
+      if (hit) { hit.used = true; tiles.placed.push({ id: hit.id, word: hit.word }); }
     }
     tiles.insertPos = tiles.placed.length;
     renderTiles();
@@ -550,10 +631,7 @@
       slot.type = "button";
       slot.className = "tile-slot" + (tiles.insertPos === pos ? " active" : "");
       slot.dataset.slotPos = String(pos);
-      slot.addEventListener("click", () => {
-        tiles.insertPos = pos;
-        renderTiles();
-      });
+      slot.addEventListener("click", () => { tiles.insertPos = pos; renderTiles(); });
       return slot;
     };
 
@@ -562,60 +640,38 @@
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "tile-chip placed";
-      chip.dataset.placedIdx = String(idx);
       chip.textContent = t.word;
-
       chip.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        const startX = e.clientX;
-        const startY = e.clientY;
-        let isDragging = false;
-        let ghost = null;
-        let dropPos = idx;
-
+        const sx = e.clientX, sy = e.clientY;
+        let dragging = false, ghost = null, dropPos = idx;
         try { chip.setPointerCapture(e.pointerId); } catch {}
-
-        const computeDropPos = (cx, cy) => {
+        const computeDrop = (cx, cy) => {
           const chips = Array.from(ansEl.querySelectorAll(".tile-chip.placed"));
-          if (!chips.length) return 0;
-          let bestPos = chips.length;
-          let bestDist = Infinity;
+          let best = chips.length, bestD = Infinity;
           chips.forEach((el, i) => {
             const r = el.getBoundingClientRect();
-            const midX = r.left + r.width / 2;
-            const midY = r.top + r.height / 2;
-            const dist = Math.abs(cy - midY) * 2.5 + Math.abs(cx - midX);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestPos = cx < midX ? i : i + 1;
-            }
+            const d = Math.abs(cy - (r.top + r.height / 2)) * 2.5 + Math.abs(cx - (r.left + r.width / 2));
+            if (d < bestD) { bestD = d; best = cx < r.left + r.width / 2 ? i : i + 1; }
           });
-          return bestPos;
+          return best;
         };
-
-        const highlightSlot = (pos) => {
-          ansEl.querySelectorAll(".tile-slot").forEach((s) => {
-            s.classList.toggle("drop-target", Number(s.dataset.slotPos) === pos);
-          });
-        };
-
         const onMove = (me) => {
-          if (!isDragging && Math.hypot(me.clientX - startX, me.clientY - startY) > 6) {
-            isDragging = true;
+          if (!dragging && Math.hypot(me.clientX - sx, me.clientY - sy) > 6) {
+            dragging = true;
             chip.classList.add("dragging");
             ghost = document.createElement("div");
             ghost.className = "tile-ghost";
             ghost.textContent = t.word;
             document.body.appendChild(ghost);
           }
-          if (isDragging && ghost) {
+          if (dragging && ghost) {
             ghost.style.left = me.clientX + "px";
             ghost.style.top = me.clientY + "px";
-            dropPos = computeDropPos(me.clientX, me.clientY);
-            highlightSlot(dropPos);
+            dropPos = computeDrop(me.clientX, me.clientY);
+            ansEl.querySelectorAll(".tile-slot").forEach((s) => s.classList.toggle("drop-target", Number(s.dataset.slotPos) === dropPos));
           }
         };
-
         const cleanup = () => {
           chip.removeEventListener("pointermove", onMove);
           chip.removeEventListener("pointerup", onUp);
@@ -624,27 +680,29 @@
           if (ghost) { ghost.remove(); ghost = null; }
           ansEl.querySelectorAll(".tile-slot").forEach((s) => s.classList.remove("drop-target"));
         };
-
         const onUp = () => {
-          const dragged = isDragging;
-          const targetPos = dropPos;
+          const d = dragging, pos = dropPos;
           cleanup();
-          if (dragged) {
-            if (targetPos !== idx && targetPos !== idx + 1) movePlacedTile(idx, targetPos);
+          if (d) {
+            if (pos !== idx && pos !== idx + 1) {
+              const [mv] = tiles.placed.splice(idx, 1);
+              const tgt = idx < pos ? Math.max(0, pos - 1) : pos;
+              tiles.placed.splice(tgt, 0, mv);
+              tiles.insertPos = tgt + 1;
+              renderTiles();
+            }
           } else {
-            const poolItem = tiles.pool.find((p) => p.id === t.id);
-            if (poolItem) poolItem.used = false;
+            const pi = tiles.pool.find((p) => p.id === t.id);
+            if (pi) pi.used = false;
             tiles.placed.splice(idx, 1);
             tiles.insertPos = Math.min(tiles.insertPos, tiles.placed.length);
             renderTiles();
           }
         };
-
         chip.addEventListener("pointermove", onMove);
         chip.addEventListener("pointerup", onUp);
         chip.addEventListener("pointercancel", cleanup);
       });
-
       ansEl.appendChild(chip);
       ansEl.appendChild(makeSlot(idx + 1));
     });
@@ -667,246 +725,427 @@
     syncCheckBtn();
   }
 
-  function movePlacedTile(fromIdx, toIdx) {
-    const [moved] = tiles.placed.splice(fromIdx, 1);
-    const target = fromIdx < toIdx ? Math.max(0, toIdx - 1) : toIdx;
-    tiles.placed.splice(target, 0, moved);
-    tiles.insertPos = target + 1;
-    renderTiles();
-  }
-
-  /* ---------------- Gemini API (라이브 모델 자동 탐색 + JSON 안전 파싱) ---------------- */
-  let resolvedGeminiModels = null;
-
-  function extractJson(text) {
-    const cleaned = String(text || "").trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "")
-      .trim();
-    const start = cleaned.indexOf("{");
-    const end = cleaned.lastIndexOf("}");
-    if (start !== -1 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
-    }
-    return JSON.parse(cleaned);
-  }
-
-  async function fetchWithTimeout(url, opts = {}, ms = 9000) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
-    try {
-      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
-    } catch (e) {
-      if (e && e.name === "AbortError") throw new Error(`시간 초과 (${Math.round(ms / 1000)}초)`);
-      throw e;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function discoverGeminiModels(key, onProgress) {
-    if (resolvedGeminiModels && resolvedGeminiModels.key === key && resolvedGeminiModels.list.length) {
-      return resolvedGeminiModels.list;
-    }
-    if (onProgress) onProgress("🔄 사용 가능한 Gemini 모델 조회 중…");
-    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
-    const res = await fetchWithTimeout(url, {}, 8000);
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try { const j = await res.json(); if (j?.error?.message) msg += `: ${j.error.message.slice(0, 80)}`; } catch {}
-      throw new Error(`모델 목록 조회 실패 (${msg})`);
-    }
-    const data = await res.json();
-    const all = (data.models || [])
-      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research|thinking|live|native/i.test(n));
-
-    const scoreChat = (n) => {
-      let s = 0;
-      if (/flash/i.test(n)) s += 100;
-      if (/lite/i.test(n)) s -= 15;
-      if (/preview|exp/i.test(n)) s -= 15;
-      const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
-      if (ver) s += parseFloat(ver[1]) * 20;
-      return s;
-    };
-    const scoreFast = (n) => {
-      let s = 0;
-      if (/flash-lite/i.test(n)) s += 150;
-      else if (/flash/i.test(n)) s += 90;
-      if (/preview|exp/i.test(n)) s -= 15;
-      const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
-      if (ver) s += parseFloat(ver[1]) * 15;
-      return s;
-    };
-    const chatList = [...all].sort((a, b) => scoreChat(b) - scoreChat(a)).slice(0, 4);
-    const fastList = [...all].sort((a, b) => scoreFast(b) - scoreFast(a)).slice(0, 4);
-    if (!chatList.length) throw new Error("사용 가능한 Gemini 텍스트 모델이 없습니다.");
-    resolvedGeminiModels = { key, list: chatList, fastList, active: chatList[0], activeFast: fastList[0] };
-    return chatList;
-  }
-
-  function buildThinkingConfig(model) {
-    // Gemini 3.x+는 thinkingLevel: "low" 사용 (minimal은 3.8-flash에서 400 오류, thinkingBudget:0도 3.x에서 400 오류)
-    const verMatch = String(model || "").match(/gemini-(\d+(?:\.\d+)?)/i);
-    const ver = verMatch ? parseFloat(verMatch[1]) : 3;
-    if (ver >= 3) return { thinkingLevel: "low" };
-    if (ver >= 2.5) return { thinkingBudget: 0 };
-    return null;
-  }
-
-  async function callGeminiJson(prompt, apiKeyOverride, onProgress, opts = {}) {
-    const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
-    if (!key) throw new Error("NO_API_KEY");
-    const useFast = !!opts.fast;
-    const timeoutMs = opts.timeoutMs || (useFast ? 6000 : 10000);
-    const maxTokens = opts.maxOutputTokens || (useFast ? 100 : 240);
-
-    let models = [];
-    const cached = useFast ? settings.geminiFastModel : settings.geminiModel;
-    if (!opts.forceDiscover && cached && key === settings.apiKey) {
-      models = [cached];
-    } else {
-      await discoverGeminiModels(key, onProgress);
-      models = useFast ? (resolvedGeminiModels.fastList || resolvedGeminiModels.list) : resolvedGeminiModels.list;
-    }
-
-    let lastErr = null;
-    for (let i = 0; i < models.length; i++) {
-      const model = models[i];
-      if (onProgress) onProgress(`🔄 ${model} 연결 중 (${i + 1}/${models.length})…`);
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-        const baseCfg = {
-          responseMimeType: "application/json",
-          temperature: useFast ? 0.1 : 0.5,
-          maxOutputTokens: maxTokens
-        };
-        const tCfg = buildThinkingConfig(model);
-        const doPost = (includeThinking) => fetchWithTimeout(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: includeThinking && tCfg
-              ? Object.assign({}, baseCfg, { thinkingConfig: tCfg })
-              : baseCfg
-          })
-        }, timeoutMs);
-
-        let res = await doPost(true);
-        if (res.status === 400 && tCfg) res = await doPost(false);
-
-        if (!res.ok) {
-          let errMsg = `HTTP ${res.status}`;
-          try {
-            const errJson = await res.json();
-            if (errJson?.error?.message) errMsg += `: ${errJson.error.message.slice(0, 80)}`;
-          } catch {}
-          lastErr = new Error(`${model} ${errMsg}`);
-          if (res.status === 401 || res.status === 403) throw lastErr;
-          if (!opts.forceDiscover && models.length === 1) {
-            if (useFast) settings.geminiFastModel = "";
-            else settings.geminiModel = "";
-            return await callGeminiJson(prompt, apiKeyOverride, onProgress, Object.assign({}, opts, { forceDiscover: true }));
-          }
-          continue;
-        }
-        const data = await res.json();
-        const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-        if (resolvedGeminiModels) {
-          if (useFast) resolvedGeminiModels.activeFast = model;
-          else resolvedGeminiModels.active = model;
-        }
-        if (key === settings.apiKey) {
-          if (useFast && settings.geminiFastModel !== model) { settings.geminiFastModel = model; saveSettings(); }
-          if (!useFast && settings.geminiModel !== model) { settings.geminiModel = model; saveSettings(); }
-        }
-        return extractJson(txt);
-      } catch (e) {
-        lastErr = e;
-        if (String(e.message || "").match(/HTTP (401|403)/)) throw e;
-      }
-    }
-    throw lastErr || new Error("Gemini API 실패");
-  }
-
-  async function aiGradeVariant(userInput, item) {
-    if (!settings.apiKey) return null;
-    try {
-      const prompt = `Spanish tutor. Korean intent: "${item.promptKo || item.ko}". Ref: "${item.answerEs || item.es}". User: "${userInput}".
-Accept if natural Spanish with same meaning (minor accent/tú-usted ok).
-JSON ONLY: {"accept":boolean,"corrected":"Spanish","feedbackKo":"1 short Korean sentence"}`;
-      return await callGeminiJson(prompt, null, null, { fast: true, timeoutMs: 6000, maxOutputTokens: 100 });
-    } catch {
-      return null;
-    }
-  }
-
-  async function aiFreeTalkReply(userText, history, topic, turnNum) {
-    if (!settings.apiKey) {
-      const fallback = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
-      return {
-        isFallback: true,
-        correctionEs: "",
-        correctionKo: "⚠️ Gemini API 키가 저장되지 않아 오프라인 고정 응답 모드입니다. 홈 우측 상단 ⚙️에서 키를 입력·저장해 주세요.",
-        replyEs: fallback.es,
-        replyKo: fallback.ko
-      };
-    }
-    try {
-      const histText = history.slice(-10).map((h) => `${h.role === "ai" ? "Partner" : "Learner"}: ${h.es}`).join("\n");
-      const prompt = `You are a warm, attentive Spanish conversation partner (Spain Spanish, casual tú form) chatting with a Korean learner.
-Topic: "${topic.title}"
-Turn: ${turnNum} of 10.
-Full conversation so far:
-${histText}
-
-CRITICAL RULES:
-1. You MUST directly react to the EXACT meaning and details of the learner's latest message ("${userText}") — never ignore what they said or give a generic unrelated question!
-2. If the learner wrote in Korean or mixed Korean/Spanish, kindly understand what they meant, show how to say it naturally in Spanish in correctionEs, and reply to the content!
-3. Check the learner's Spanish gently:
-   - If natural, leave correctionEs as "" and put a brief warm Korean compliment in correctionKo.
-   - If there's a grammar/wording error or a more natural way, put the improved Spanish sentence in correctionEs and a 1-sentence Korean explanation in correctionKo.
-4. Reply naturally in 1–2 short, conversational Spanish sentences (replyEs) + natural Korean translation (replyKo). Ask a follow-up question directly connected to what the learner just told you (unless turn == 10, then wrap up warmly referencing what you talked about).
-Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "replyKo": ""}`;
-      const res = await callGeminiJson(prompt);
-      if (!res || !res.replyEs) throw new Error("Empty replyEs");
-      return res;
-    } catch (e) {
-      const fallback = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
-      return {
-        isFallback: true,
-        correctionEs: "",
-        correctionKo: `⚠️ Gemini 연결 오류(${e.message || "네트워크"})로 기본 응답이 표시됐습니다. 설정 ⚙️에서 [연결 테스트]를 눌러 확인해 주세요.`,
-        replyEs: fallback.es,
-        replyKo: fallback.ko
-      };
-    }
-  }
-
-  /* ---------------- 세션 상태 ---------------- */
+  /* ---------------- 1-플로우 연결 레슨 엔진 ---------------- */
   const session = {
-    isRoutine: false,
-    kind: "scenario",
-    title: "",
-    role: "상대방",
+    kind: "day", // "day" | "review" | "freetalk"
+    dayObj: null,
     items: [],
     idx: 0,
     currentMode: "speak",
     answered: false,
     earnedXp: 0,
-    earnedStars: 0,
-    bestCombo: 0,
-    scenarioId: null,
-    ftTopic: null,
     ftTurn: 1,
     ftHistory: []
   };
 
   function currentTurnItem() { return session.items[session.idx] || null; }
 
+  function buildDayQueue(dayObj) {
+    const queue = [];
+
+    // 1. 어제(Day N-1) 복습 3문장 — 어제 학습과 자연스럽게 연결!
+    if (dayObj.day > 1) {
+      const prevDay = getDayObj(dayObj.day - 1);
+      prevDay.patterns.slice(0, 3).forEach((p, i) => {
+        queue.push({
+          phaseLabel: `🔁 어제 복습 (Day ${prevDay.day}) ${i + 1}/3`,
+          phaseType: "recall",
+          patternId: p.id,
+          promptKo: p.ko,
+          answerEs: esFor(p),
+          a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
+          tip: p.tip
+        });
+      });
+    }
+
+    // 2. 오늘 핵심 패턴 4개 (따라 말하기 → 뜻만 보고 말하기)
+    dayObj.patterns.forEach((p, i) => {
+      queue.push({
+        phaseLabel: `✨ 오늘 패턴 ${i + 1}/4 · 따라 말하기`,
+        phaseType: "repeat",
+        patternId: p.id,
+        promptKo: p.ko,
+        answerEs: esFor(p),
+        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
+        tip: p.tip
+      });
+      queue.push({
+        phaseLabel: `🧠 오늘 패턴 ${i + 1}/4 · 외워 말하기`,
+        phaseType: "recall",
+        patternId: p.id,
+        promptKo: p.ko,
+        answerEs: esFor(p),
+        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
+        tip: p.tip
+      });
+    });
+
+    // 3. 방금 배운 4패턴으로 실전 대화 4턴!
+    dayObj.dialogue.forEach((d, i) => {
+      const p = dayObj.patterns[d.patternIdx] || dayObj.patterns[0];
+      queue.push({
+        phaseLabel: `🎭 실전 대화 ${i + 1}/4`,
+        phaseType: "dialogue",
+        patternId: p.id,
+        partnerRole: dayObj.theme,
+        partnerEs: d.partnerEs,
+        partnerKo: d.partnerKo,
+        promptKo: p.ko,
+        answerEs: esFor(p),
+        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
+        tip: p.tip
+      });
+    });
+
+    return queue;
+  }
+
+  function startDayLesson(dayNum, resumeIdx = 0) {
+    const dayObj = getDayObj(dayNum);
+    session.kind = "day";
+    session.dayObj = dayObj;
+    session.items = buildDayQueue(dayObj);
+    session.idx = Math.min(resumeIdx, session.items.length - 1);
+    session.answered = false;
+    session.earnedXp = 0;
+
+    showView("playView");
+    $("turnArea").classList.remove("hidden");
+    $("freeTalkArea").classList.add("hidden");
+    renderTurn();
+  }
+
+  function startWrongReview() {
+    dedupeWrongNotes();
+    if (!state.wrongNotes.length) { alert("복습할 오답 문장이 없어요! 👍"); return; }
+    session.kind = "review";
+    session.dayObj = null;
+    session.items = state.wrongNotes.slice(0, 8).map((w, i) => ({
+      phaseLabel: `📝 오답 복습 ${i + 1}/${Math.min(8, state.wrongNotes.length)}`,
+      phaseType: w.partnerEs ? "dialogue" : "recall",
+      isReviewItem: true,
+      partnerRole: "오답 복습",
+      partnerEs: w.partnerEs || "",
+      partnerKo: w.partnerKo || "",
+      promptKo: w.promptKo || "",
+      answerEs: w.answerEs,
+      alts: w.alts || [],
+      tip: w.tip || w.hint || ""
+    }));
+    session.idx = 0;
+    session.answered = false;
+    session.earnedXp = 0;
+
+    showView("playView");
+    $("turnArea").classList.remove("hidden");
+    $("freeTalkArea").classList.add("hidden");
+    renderTurn();
+  }
+
+  function renderTurn() {
+    cancelAutoAdvance();
+    stopVoice(false);
+    const item = currentTurnItem();
+    if (!item) {
+      if (session.kind === "day" && session.dayObj) {
+        return startFreeTalk(session.dayObj, true);
+      }
+      return finishSession();
+    }
+
+    if (session.kind === "day" && session.dayObj) {
+      saveProgress({ day: session.dayObj.day, idx: session.idx, date: todayStr() });
+    }
+
+    session.answered = false;
+    $("playStageTitle").textContent = session.dayObj ? `Day ${session.dayObj.day} · ${session.dayObj.title}` : "📝 오답 복습";
+    $("playStageSub").textContent = `${session.idx + 1} / ${session.items.length}`;
+    $("playHearts").textContent = state.hearts;
+    $("playProgressBar").style.width = ((session.idx / session.items.length) * 100) + "%";
+    $("resultSheet").classList.add("hidden");
+
+    $("phaseBadge").textContent = item.phaseLabel;
+    $("levelMiniBadge").textContent = DATA.levels[state.level].label;
+
+    const isRepeat = item.phaseType === "repeat";
+    const isDialogue = item.phaseType === "dialogue" && item.partnerEs;
+
+    $("partnerBox").classList.toggle("hidden", !isDialogue);
+    $("exprModelBox").classList.toggle("hidden", !isRepeat);
+
+    if (isRepeat) {
+      $("exprPhaseBadge").textContent = "듣고 소리 내어 따라 말해 보세요";
+      $("exprModelEs").textContent = item.answerEs;
+      $("exprModelUsage").textContent = item.tip || "";
+      $("promptLabel").textContent = "한국어 뜻";
+      if (settings.autoPlayPartner) setTimeout(() => speakEs(item.answerEs), 200);
+    } else if (isDialogue) {
+      $("partnerRole").textContent = item.partnerRole || "상대방";
+      $("partnerEs").textContent = item.partnerEs;
+      $("partnerKo").textContent = item.partnerKo || "";
+      $("promptLabel").textContent = "방금 배운 표현으로 대답해 보세요";
+      if (settings.autoPlayPartner) setTimeout(() => speakEs(item.partnerEs), 200);
+    } else {
+      $("promptLabel").textContent = "한국어 뜻만 보고 스페인어로 말해 보세요";
+    }
+
+    $("promptKo").textContent = item.promptKo || "";
+    $("hintText").classList.add("hidden");
+    $("hintText").textContent = `정답 힌트: ${item.answerEs}` + (item.tip ? ` — ${item.tip}` : "");
+    $("answerInput").value = "";
+    updateSpeakBubble("");
+
+    setInputMode("speak", item);
+    syncCheckBtn();
+  }
+
+  function setInputMode(mode, item = currentTurnItem()) {
+    session.currentMode = mode;
+    document.querySelectorAll("#modeSwitch .mode-pill").forEach((b) => b.classList.toggle("on", b.getAttribute("data-mode") === mode));
+    const isTiles = mode === "tiles";
+    const isSpeak = mode === "speak";
+    $("tilesBox").classList.toggle("hidden", !isTiles);
+    $("speechTypeWrap").classList.toggle("hidden", isTiles);
+    $("speakBubble").classList.toggle("hidden", !isSpeak);
+    $("typeWrap").classList.toggle("hidden", isSpeak);
+
+    if (isTiles && item) {
+      $("answerModeLabel").textContent = "단어 타일 (드래그 이동 가능)";
+      initTilesForItem(item);
+    } else if (isSpeak) {
+      $("answerModeLabel").textContent = "내 말하기";
+      updateSpeakBubble($("answerInput").value);
+    } else {
+      $("answerModeLabel").textContent = "직접 입력";
+      applyFullKbState();
+    }
+    syncCheckBtn();
+  }
+
+  /* ---------------- 채점 (로컬 즉시 + AI 기본 채점) ---------------- */
+  async function checkCurrentAnswer() {
+    if (session.answered) return;
+    stopVoice(false);
+    const item = currentTurnItem();
+    if (!item) return;
+
+    const userText = session.currentMode === "tiles"
+      ? tiles.placed.map((t) => t.word).join(" ").trim()
+      : $("answerInput").value.trim();
+    if (!userText) return;
+
+    if (isLocalMatch(userText, item)) {
+      return handleCorrect(item, "정확하게 표현했어요!");
+    }
+
+    if (settings.apiKey && session.currentMode !== "tiles") {
+      $("checkBtn").disabled = true;
+      $("checkBtn").textContent = "AI…";
+      const t0 = performance.now();
+      const res = await aiGradeVariant(userText, item);
+      const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      $("checkBtn").disabled = false;
+      $("checkBtn").textContent = "확인";
+
+      if (res.ok && res.data) {
+        if (res.data.accept) return handleCorrect(item, `✨ AI 정답 (${sec}s): ${res.data.feedbackKo || "자연스러운 표현이에요!"}`);
+        return handleWrong(item, `🤖 AI 피드백 (${sec}s): ${res.data.feedbackKo || "정답 문장을 확인해 보세요."}`, res.data.corrected || item.answerEs);
+      }
+      return handleWrong(item, `⚠️ AI 연결 오류(${res.error})로 기본 채점됨 — 설정 ⚙️에서 [연결 테스트] 확인`, item.answerEs);
+    }
+
+    handleWrong(item, "정답 문장을 한 번 듣고 따라 말해 보세요!", item.answerEs);
+  }
+
+  function handleCorrect(item, msg) {
+    session.answered = true;
+    state.combo += 1;
+    const xpGain = 10 + Math.min(5, state.combo);
+    session.earnedXp += xpGain;
+    addXp(xpGain);
+
+    if (item.patternId) {
+      state.learnedPatterns[item.patternId] = true;
+      saveState();
+    }
+    if (item.isReviewItem) {
+      const k = normalizeEs(item.answerEs);
+      state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== k);
+      saveState();
+    }
+
+    showResultSheet("ok", `🎉 정답! +${xpGain} XP`, item.answerEs, msg, false);
+    speakEs(item.answerEs, () => {
+      if (settings.autoAdvance && session.answered && !$("resultSheet").classList.contains("hidden")) {
+        autoAdvanceTimer = setTimeout(() => { if (session.answered) goNextTurn(); }, 600);
+      }
+    });
+  }
+
+  function handleWrong(item, msg, canonical) {
+    session.answered = true;
+    state.combo = 0;
+    state.hearts = Math.max(0, state.hearts - 1);
+    $("playHearts").textContent = state.hearts;
+
+    const k = normalizeEs(item.answerEs);
+    if (k && !state.wrongNotes.some((w) => normalizeEs(w.answerEs) === k)) {
+      state.wrongNotes.unshift({
+        key: k, partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
+        promptKo: item.promptKo || "", answerEs: item.answerEs, alts: item.alts || [], tip: item.tip || ""
+      });
+    }
+    saveState();
+    showResultSheet("bad", "다시 익혀 봐요 (오답 노트 저장)", canonical, msg, true);
+    speakEs(item.answerEs);
+  }
+
+  function showResultSheet(kind, title, canonical, body, showRetry) {
+    const s = $("resultSheet");
+    s.className = "result-sheet " + kind;
+    $("resultTitle").textContent = title;
+    $("resultCanonical").textContent = canonical || "";
+    $("resultBody").textContent = body || "";
+    $("retryTurnBtn").classList.toggle("hidden", !showRetry);
+    s.classList.remove("hidden");
+  }
+
+  function goNextTurn() {
+    cancelAutoAdvance();
+    session.idx += 1;
+    renderTurn();
+  }
+
+  /* ---------------- 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴) ---------------- */
+  function startFreeTalk(dayObj, fromDayLesson) {
+    const targetDay = dayObj || getDayObj(state.currentDay);
+    session.kind = fromDayLesson ? "day" : "freetalk";
+    session.dayObj = targetDay;
+    session.ftTurn = 1;
+    session.ftHistory = [];
+
+    showView("playView");
+    $("turnArea").classList.add("hidden");
+    $("freeTalkArea").classList.remove("hidden");
+    $("playStageTitle").textContent = `Day ${targetDay.day} · 미니 자유 대화`;
+    $("playStageSub").textContent = "1 / 5";
+    $("playProgressBar").style.width = "85%";
+    $("ftTopicLabel").textContent = `${targetDay.icon} ${targetDay.title}`;
+    $("ftAiStatus").textContent = settings.apiKey ? `✨ ${settings.geminiModel || "Gemini AI"}` : "⚠️ 오프라인";
+    $("ftTurnCounter").textContent = "1 / 5";
+    $("ftMissionBox").textContent = "🎯 미션: " + targetDay.freeTalk.missionKo;
+    $("ftInput").value = "";
+    $("chatLog").innerHTML = "";
+
+    session.ftHistory.push({ role: "ai", es: targetDay.freeTalk.openingEs });
+    appendChat("ai", targetDay.freeTalk.openingEs, targetDay.freeTalk.openingKo);
+    if (settings.autoPlayPartner) setTimeout(() => speakEs(targetDay.freeTalk.openingEs), 200);
+  }
+
+  function appendChat(role, es, ko, corrText) {
+    const log = $("chatLog");
+    const b = document.createElement("div");
+    b.className = "bubble " + role;
+    b.innerHTML = `<div>${escapeHtml(es)}</div>`;
+    if (ko) b.innerHTML += `<span class="ko">${escapeHtml(ko)}</span>`;
+    if (corrText) b.innerHTML += `<span class="corr">✏️ ${escapeHtml(corrText)}</span>`;
+    if (role === "ai") { b.style.cursor = "pointer"; b.addEventListener("click", () => speakEs(es)); }
+    log.appendChild(b);
+    log.scrollTop = log.scrollHeight;
+    return b;
+  }
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async function sendFreeTalkTurn() {
+    stopVoice(false);
+    const text = $("ftInput").value.trim();
+    if (!text) return;
+    $("ftInput").value = "";
+    $("ftSendBtn").disabled = true;
+
+    const uBubble = appendChat("user", text, "", "");
+    const thinking = appendChat("ai", "Pensando…", "AI가 내 말을 듣고 답하는 중…");
+
+    session.ftHistory.push({ role: "user", es: text });
+    const res = await aiFreeTalkReply(text, session.ftHistory, session.dayObj, session.ftTurn);
+    thinking.remove();
+
+    const corr = [res.correctionEs, res.correctionKo].filter(Boolean).join(" — ");
+    if (corr) {
+      const cEl = document.createElement("span");
+      cEl.className = "corr";
+      cEl.textContent = "✏️ " + corr;
+      uBubble.appendChild(cEl);
+    }
+    $("ftAiStatus").textContent = res.isFallback ? "⚠️ 오류/오프라인" : `✨ ${settings.geminiModel || "Gemini AI"}`;
+    appendChat("ai", res.replyEs, res.replyKo);
+    session.ftHistory.push({ role: "ai", es: res.replyEs });
+
+    addXp(10);
+    session.earnedXp += 10;
+    if (settings.autoPlayPartner) speakEs(res.replyEs);
+
+    if (session.ftTurn >= 5) {
+      $("ftTurnCounter").textContent = "5 / 5 완료!";
+      $("playProgressBar").style.width = "100%";
+    } else {
+      session.ftTurn += 1;
+      $("ftTurnCounter").textContent = `${session.ftTurn} / 5`;
+      $("playStageSub").textContent = `${session.ftTurn} / 5`;
+    }
+    $("ftSendBtn").disabled = false;
+  }
+
+  function finishSession() {
+    const isDay = session.kind === "day" && session.dayObj;
+    if (isDay) {
+      const d = session.dayObj.day;
+      state.completedDays[d] = todayStr();
+      session.dayObj.patterns.forEach((p) => { state.learnedPatterns[p.id] = true; });
+      state.stars += 3;
+      // 완료한 Day 다음 날로 자동 진급!
+      if (state.currentDay <= d) {
+        state.currentDay = d < DATA.days.length ? d + 1 : 1;
+      }
+      saveState();
+      saveProgress(null);
+    }
+
+    showView("summaryView");
+    const totalLearned = Object.keys(state.learnedPatterns).length;
+    $("summaryTitle").textContent = isDay ? `Day ${session.dayObj.day} 완료!` : "연습 완료!";
+    $("summaryDesc").textContent = isDay
+      ? `다음 레슨은 Day ${state.currentDay} (${getDayObj(state.currentDay).title})로 자동 이어집니다.`
+      : "잘하셨어요! 꾸준히 말할수록 입이 트입니다.";
+    $("sumXp").textContent = "+" + session.earnedXp;
+    $("sumStars").textContent = isDay ? "+3" : "+1";
+    $("sumLearned").textContent = totalLearned + "문장";
+
+    const recap = $("learnedRecapList");
+    recap.innerHTML = "";
+    if (isDay) {
+      session.dayObj.patterns.forEach((p) => {
+        const row = document.createElement("div");
+        row.className = "recap-item";
+        row.innerHTML = `<b>${escapeHtml(esFor(p))}</b><span>${escapeHtml(p.ko)}</span>`;
+        row.style.cursor = "pointer";
+        row.addEventListener("click", () => speakEs(esFor(p)));
+        recap.appendChild(row);
+      });
+      recap.classList.remove("hidden");
+      $("summaryNextBtn").textContent = `Day ${state.currentDay} 바로 이어하기 →`;
+      $("summaryNextBtn").classList.remove("hidden");
+    } else {
+      recap.classList.add("hidden");
+      $("summaryNextBtn").classList.add("hidden");
+    }
+  }
+
+  /* ---------------- 홈 렌더링 ---------------- */
   function showView(id) {
     cancelAutoAdvance();
     stopVoice(false);
@@ -915,73 +1154,67 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
   }
 
   function renderHome() {
+    dedupeWrongNotes();
     $("statStreak").textContent = state.streak;
-    $("statHearts").textContent = state.hearts;
+    $("statLearned").textContent = Object.keys(state.learnedPatterns).length;
     $("statStars").textContent = state.stars;
-    $("statCombo").textContent = state.combo;
+    $("statHearts").textContent = state.hearts;
     $("statTodayXp").textContent = state.todayXp;
     $("goalBar").style.width = Math.min(100, (state.todayXp / DAILY_GOAL_XP) * 100) + "%";
 
-    const wrongLen = Math.min(8, state.wrongNotes.length);
-    $("reviewCountBadge").textContent = wrongLen > 0 ? `${wrongLen}문장` : "없음 (건너뜀)";
-    $("quickReviewCount").textContent = state.wrongNotes.length;
-    $("routineEta").textContent = wrongLen > 0 ? "약 15분" : "약 12분";
-
-    const nextSc = pickNextUncompletedScenario();
-    $("routineScenarioLabel").textContent = `${nextSc.icon} ${nextSc.title} (8턴)`;
-
-    const stepOrder = ["review", "expressions", "scenario", "freetalk"];
-    const stepItems = document.querySelectorAll("#routineStepList li");
-    const isTodayRoutineActive = routine && !routine.completed && (!routine.date || routine.date === todayStr());
-    if (isTodayRoutineActive) {
-      $("startRoutineBtn").textContent = "▶️ 루틴 이어하기";
-      $("restartRoutineBtn").classList.remove("hidden");
-      const curIdx = stepOrder.indexOf(routine.step);
-      stepItems.forEach((li) => {
-        const i = stepOrder.indexOf(li.getAttribute("data-rstep"));
-        li.classList.toggle("done", i < curIdx);
-        li.classList.toggle("active", i === curIdx);
-      });
-    } else {
-      $("startRoutineBtn").textContent = "🎙️ 오늘 루틴 시작";
-      $("restartRoutineBtn").classList.add("hidden");
-      stepItems.forEach((li) => li.classList.remove("done", "active"));
-    }
-
-    $("aiModeBadge").textContent = settings.apiKey ? "✨ Gemini AI 채점·대화 ON" : "기본 채점 모드";
-
-    const grid = $("scenarioGrid");
-    grid.innerHTML = "";
-    DATA.scenarios.forEach((sc) => {
-      const st = state.scenarioStars[sc.id] || 0;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "scenario-card";
-      btn.innerHTML = `
-        <div class="scenario-top">
-          <span>${sc.icon}</span>
-          <span class="scenario-stars">${"⭐".repeat(Math.min(3, st)) || "☆☆☆"}</span>
-        </div>
-        <strong>${sc.title}</strong>
-        <small>${sc.subtitle}</small>
-      `;
-      btn.addEventListener("click", () => startScenario(sc.id, false));
-      grid.appendChild(btn);
+    document.querySelectorAll("#levelBar .level-chip").forEach((b) => {
+      b.classList.toggle("on", b.getAttribute("data-level") === state.level);
     });
 
-    // 오늘의 워밍업 추천 영상 + 8편 리스트
+    $("aiModeBadge").textContent = settings.apiKey
+      ? `✨ Gemini AI 연결됨 (${settings.geminiModel || "자동"})`
+      : "어제에서 오늘로 이어지는 말하기 코스";
+
+    const curDay = getDayObj(state.currentDay);
+    $("todayDayBadge").textContent = `DAY ${curDay.day} · ${DATA.levels[state.level].label}`;
+    $("todayDayTitle").textContent = `${curDay.icon} ${curDay.title}`;
+    $("todayDayGoal").textContent = curDay.goalKo;
+    $("arcReviewSub").textContent = curDay.day > 1 ? `Day ${curDay.day - 1} 핵심 3문장` : "Day 1은 새 패턴부터!";
+    $("arcPatternSub").textContent = `핵심 4문장 (${DATA.levels[state.level].label})`;
+    $("todayDayEta").textContent = curDay.day > 1 ? "약 9분" : "약 7분";
+
+    const canResume = savedProgress && savedProgress.day === curDay.day && savedProgress.idx > 0;
+    $("startDayBtn").textContent = canResume ? `▶️ Day ${curDay.day} 이어하기` : `🎙️ Day ${curDay.day} 시작하기`;
+    $("restartDayBtn").classList.toggle("hidden", !canResume);
+
+    // 14일 로드맵
+    const strip = $("roadmapStrip");
+    strip.innerHTML = "";
+    DATA.days.forEach((d) => {
+      const done = !!state.completedDays[d.day];
+      const isCur = d.day === state.currentDay;
+      const node = document.createElement("button");
+      node.type = "button";
+      node.className = "day-node" + (done ? " done" : "") + (isCur ? " current" : "");
+      node.innerHTML = `
+        <div class="day-node-top">
+          <span>DAY ${d.day}</span>
+          <span>${done ? "✅" : isCur ? "▶" : d.icon}</span>
+        </div>
+        <strong>${d.title}</strong>
+      `;
+      node.addEventListener("click", () => startDayLesson(d.day, 0));
+      strip.appendChild(node);
+    });
+
+    $("quickReviewCount").textContent = `${state.wrongNotes.length}문장`;
+
+    // 유튜브 8편
     const videos = DATA.videos || [];
     if (videos.length) {
-      const unwatched = videos.find((v) => !(state.watchedVideos && state.watchedVideos[v.id])) || videos[state.nextScenarioIdx % videos.length];
-      $("todayVideoTitle").textContent = unwatched.title;
-      const doneToday = !!(state.watchedVideos && state.watchedVideos[unwatched.id]);
-      $("todayVideoMeta").textContent = doneToday ? "✅ 완료" : `${unwatched.langTag} · ${unwatched.duration}`;
-      $("todayVideoBanner").dataset.vidId = unwatched.id;
+      const nextV = videos.find((v) => !state.watchedVideos[v.id]) || videos[0];
+      $("todayVideoMeta").textContent = nextV.duration;
+      $("todayVideoBanner").dataset.vidId = nextV.id;
 
       const vList = $("videoList");
       vList.innerHTML = "";
       videos.forEach((v) => {
-        const done = !!(state.watchedVideos && state.watchedVideos[v.id]);
+        const done = !!state.watchedVideos[v.id];
         const card = document.createElement("button");
         card.type = "button";
         card.className = "video-card";
@@ -1004,7 +1237,6 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
 
   let activeVideo = null;
   function openVideoModal(v) {
-    if (!v) return;
     activeVideo = v;
     $("vmTag").textContent = `${v.langTag} · ${v.level}`;
     $("vmTitle").textContent = v.title;
@@ -1012,8 +1244,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("vmSummary").textContent = v.summary;
     $("vmYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
     $("vmIframe").src = `https://www.youtube-nocookie.com/embed/${v.videoId}?rel=0&cc_load_policy=1`;
-    const already = !!(state.watchedVideos && state.watchedVideos[v.id]);
-    $("vmCompleteBtn").textContent = already ? "✅ 시청 완료됨" : "✅ 시청 완료 (+15 XP)";
+    $("vmCompleteBtn").textContent = state.watchedVideos[v.id] ? "✅ 시청 완료됨" : "✅ 시청 완료 (+15 XP)";
     $("videoModal").classList.remove("hidden");
   }
 
@@ -1023,499 +1254,36 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     activeVideo = null;
   }
 
-  /* ---------------- 루틴 진행 ---------------- */
-  function pickNextUncompletedScenario() {
-    // 아직 별(완료 기록)이 없는 상황을 우선 선택해 이미 배운 상황 반복 방지
-    const n = DATA.scenarios.length;
-    for (let i = 0; i < n; i++) {
-      const idx = (state.nextScenarioIdx + i) % n;
-      const sc = DATA.scenarios[idx];
-      if (!state.scenarioStars[sc.id]) {
-        state.nextScenarioIdx = idx;
-        return sc;
-      }
-    }
-    return DATA.scenarios[state.nextScenarioIdx % n];
-  }
-
-  function startOrResumeRoutine(forceNew) {
-    // 날짜가 바뀐 이전 루틴은 자동으로 새 오늘 루틴으로 갱신
-    const isStaleDay = routine && routine.date && routine.date !== todayStr();
-    if (forceNew || !routine || routine.completed || isStaleDay) {
-      const sc = pickNextUncompletedScenario();
-      routine = {
-        date: todayStr(),
-        step: state.wrongNotes.length > 0 ? "review" : "expressions",
-        scenarioId: sc.id,
-        itemIdx: 0,
-        ftTurn: 1,
-        completed: false
-      };
-      saveRoutine();
-    }
-    runRoutineStep();
-  }
-
-  function runRoutineStep() {
-    if (!routine) return showView("homeView");
-    if (routine.step === "review") {
-      if (!state.wrongNotes.length) {
-        routine.step = "expressions";
-        routine.itemIdx = 0;
-        saveRoutine();
-        return runRoutineStep();
-      }
-      startReview(true, routine.itemIdx || 0);
-    } else if (routine.step === "expressions") {
-      startExpressions(true, routine.itemIdx || 0);
-    } else if (routine.step === "scenario") {
-      startScenario(routine.scenarioId, true, routine.itemIdx || 0);
-    } else if (routine.step === "freetalk") {
-      startFreeTalk(true, routine.ftTurn || 1);
-    } else {
-      routine.completed = true;
-      state.nextScenarioIdx = (state.nextScenarioIdx + 1) % DATA.scenarios.length;
-      saveState();
-      saveRoutine();
-      showView("homeView");
-    }
-  }
-
-  function advanceRoutineStep() {
-    if (!routine) return showView("homeView");
-    const nextMap = { review: "expressions", expressions: "scenario", scenario: "freetalk", freetalk: "done" };
-    const next = nextMap[routine.step];
-    if (next === "done") {
-      routine.completed = true;
-      state.nextScenarioIdx = (state.nextScenarioIdx + 1) % DATA.scenarios.length;
-      saveState();
-      saveRoutine();
-      showView("homeView");
-      return;
-    }
-    routine.step = next;
-    routine.itemIdx = 0;
-    routine.ftTurn = 1;
-    saveRoutine();
-    runRoutineStep();
-  }
-
-  function startReview(isRoutine, startIdx = 0) {
-    const items = state.wrongNotes.slice(0, 8).map((w) => ({ ...w, mode: "speak", isReviewItem: true }));
-    if (!items.length) { alert("복습할 오답 문장이 없어요!"); return; }
-    beginTurnSession({ isRoutine, kind: "review", title: "1단계 · 오답 복습", role: "오답 복습", items, idx: Math.min(startIdx, items.length - 1) });
-  }
-
-  function startExpressions(isRoutine, startIdx = 0) {
-    if (!state.masteredExprIds) state.masteredExprIds = {};
-    // 아직 마스터하지 않은 새 표현 8개를 우선 선별 (전부 마스터하면 1회전 리셋)
-    let unlearned = DATA.expressions.filter((e) => !state.masteredExprIds[e.id]);
-    if (unlearned.length < 8) {
-      const rest = DATA.expressions.filter((e) => state.masteredExprIds[e.id]);
-      if (unlearned.length === 0) {
-        state.masteredExprIds = {};
-        saveState();
-        unlearned = DATA.expressions.slice();
-      } else {
-        unlearned = unlearned.concat(rest);
-      }
-    }
-    const picked = unlearned.slice(0, 8);
-    const items = [];
-    picked.forEach((e, i) => {
-      items.push({ exprId: e.id, exprPhase: "repeat", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
-      items.push({ exprId: e.id, exprPhase: "recall", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
-    });
-    beginTurnSession({ isRoutine, kind: "expressions", title: "2단계 · 유용한 표현", role: "표현 연습", items, idx: Math.min(startIdx, items.length - 1) });
-  }
-
-  function startScenario(scenarioId, isRoutine, startIdx = 0) {
-    const sc = DATA.scenarios.find((s) => s.id === scenarioId) || DATA.scenarios[0];
-    beginTurnSession({
-      isRoutine, kind: "scenario", title: `${sc.icon} ${sc.title}`, role: sc.role,
-      scenarioId: sc.id, items: sc.turns.map((t, i) => ({ ...t, key: `${sc.id}:${i}` })),
-      idx: Math.min(startIdx, sc.turns.length - 1)
-    });
-  }
-
-  function beginTurnSession(cfg) {
-    Object.assign(session, {
-      isRoutine: !!cfg.isRoutine, kind: cfg.kind, title: cfg.title, role: cfg.role || "상대방",
-      scenarioId: cfg.scenarioId || null, items: cfg.items, idx: cfg.idx || 0,
-      answered: false, earnedXp: 0, earnedStars: 0, bestCombo: 0
-    });
-    showView("playView");
-    $("turnArea").classList.remove("hidden");
-    $("freeTalkArea").classList.add("hidden");
-    renderTurn();
-  }
-
-  /* ---------------- 턴 렌더링 ---------------- */
-  function renderTurn() {
-    cancelAutoAdvance();
-    stopVoice(false);
-    const item = currentTurnItem();
-    if (!item) return finishTurnSession();
-
-    if (session.isRoutine && routine) {
-      routine.itemIdx = session.idx;
-      saveRoutine();
-    }
-
-    session.answered = false;
-    $("playStageTitle").textContent = session.title;
-    $("playStageSub").textContent = `${session.idx + 1} / ${session.items.length}`;
-    $("playHearts").textContent = state.hearts;
-    $("playProgressBar").style.width = ((session.idx / session.items.length) * 100) + "%";
-    $("resultSheet").classList.add("hidden");
-
-    const isExpr = session.kind === "expressions";
-    $("partnerBox").classList.toggle("hidden", isExpr || !item.partnerEs);
-    $("exprModelBox").classList.toggle("hidden", !isExpr);
-
-    if (isExpr) {
-      const isRepeat = item.exprPhase === "repeat";
-      $("exprPhaseBadge").textContent = isRepeat ? `표현 ${item.exprNum}/8 · 따라 말하기` : `표현 ${item.exprNum}/8 · 외워 말하기`;
-      $("exprModelEs").textContent = isRepeat ? item.answerEs : "🙈 뜻만 보고 스페인어로 말해 보세요";
-      $("exprModelUsage").textContent = isRepeat ? item.usage : "기억이 안 나면 좌측 💡 힌트를 눌러 보세요";
-      $("promptLabel").textContent = isRepeat ? "소리 내어 따라 말하세요" : "한국어 뜻을 보고 외워서 말하세요";
-      if (isRepeat && settings.autoPlayPartner) setTimeout(() => speakEs(item.answerEs), 220);
-    } else if (item.partnerEs) {
-      $("partnerRole").textContent = session.role;
-      $("partnerEs").textContent = item.partnerEs;
-      $("partnerKo").textContent = item.partnerKo || "";
-      $("promptLabel").textContent = "이렇게 말해 보세요";
-      if (settings.autoPlayPartner) setTimeout(() => speakEs(item.partnerEs), 220);
-    } else {
-      $("promptLabel").textContent = "스페인어로 말해 보세요";
-    }
-
-    $("promptKo").textContent = item.promptKo || "";
-    $("hintText").classList.add("hidden");
-    $("hintText").textContent = item.hint || item.usage || item.answerEs;
-    $("answerInput").value = "";
-    updateSpeakBubble("");
-
-    const hasBlank = Boolean(item.blankTemplate && item.blankAnswer);
-    document.querySelectorAll("#modeSwitch .mode-pill").forEach((b) => {
-      const m = b.getAttribute("data-mode");
-      b.classList.toggle("hidden", m === "fill" && !hasBlank);
-    });
-    $("modeSwitch").classList.toggle("hidden", isExpr);
-
-    setInputMode(isExpr ? "speak" : (item.mode || "speak"), item);
-    syncCheckBtn();
-  }
-
-  function setInputMode(mode, item = currentTurnItem()) {
-    session.currentMode = mode;
-    document.querySelectorAll("#modeSwitch .mode-pill").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-mode") === mode);
-    });
-
-    const isTiles = mode === "tiles";
-    const isSpeak = mode === "speak";
-    const isFill = mode === "fill";
-
-    $("tilesBox").classList.toggle("hidden", !isTiles);
-    $("speechTypeWrap").classList.toggle("hidden", isTiles);
-    $("speakBubble").classList.toggle("hidden", !isSpeak);
-    $("typeWrap").classList.toggle("hidden", isSpeak);
-    $("fillSentence").classList.toggle("hidden", !isFill);
-
-    if (isTiles && item) {
-      $("answerModeLabel").textContent = "단어 타일 (드래그 이동 가능)";
-      initTilesForItem(item);
-    } else if (isFill && item) {
-      $("answerModeLabel").textContent = "빈칸 채우기";
-      renderFillPreview(item, $("answerInput").value);
-    } else if (isSpeak) {
-      $("answerModeLabel").textContent = "내 말하기";
-      updateSpeakBubble($("answerInput").value);
-    } else {
-      $("answerModeLabel").textContent = "직접 입력";
-      applyFullKbState();
-    }
-    syncCheckBtn();
-  }
-
-  function renderFillPreview(item, val) {
-    const clean = (val || "").trim() || "____";
-    $("fillSentence").innerHTML = String(item.blankTemplate || "").replace("____", `<span class="fill-blank">${clean}</span>`);
-  }
-
-  /* ---------------- 채점 & 하단 슬라이드 시트 (초고속 flash-lite AI 기본 채점) ---------------- */
-  let lastCheckedText = "";
-
-  async function checkCurrentAnswer() {
-    if (session.answered) return;
-    stopVoice(false);
-    const item = currentTurnItem();
-    if (!item) return;
-
-    const userText = session.currentMode === "tiles"
-      ? tiles.placed.map((t) => t.word).join(" ").trim()
-      : $("answerInput").value.trim();
-
-    if (!userText) return;
-    lastCheckedText = userText;
-
-    // 1. 정확·변형 일치 시 0ms 즉시 통과
-    if (session.currentMode === "fill" && item.blankAnswer && normalizeEs(userText) === normalizeEs(item.blankAnswer)) {
-      return handleCorrect(item, "빈칸을 정확히 채웠어요!");
-    }
-    if (isLocalMatch(userText, item)) {
-      return handleCorrect(item, "정확하게 표현했어요!");
-    }
-
-    // 2. AI 채점 기본 적용 (flash-lite + thinkingLevel:"low"로 초고속 채점)
-    if (settings.apiKey && session.currentMode !== "tiles" && session.currentMode !== "fill") {
-      $("checkBtn").disabled = true;
-      $("checkBtn").textContent = "AI…";
-      const t0 = performance.now();
-      const aiRes = await aiGradeVariant(userText, item);
-      const sec = ((performance.now() - t0) / 1000).toFixed(1);
-      $("checkBtn").disabled = false;
-      $("checkBtn").textContent = "확인";
-      if (aiRes) {
-        if (aiRes.accept) {
-          return handleCorrect(item, `✨ AI 정답 (${sec}s): ${aiRes.feedbackKo || "자연스러운 표현이에요!"}`);
-        }
-        return handleWrong(item, `🤖 AI 피드백 (${sec}s): ${aiRes.feedbackKo || "정답 문장을 확인해 보세요."}`, aiRes.corrected || item.answerEs);
-      }
-    }
-
-    handleWrong(item, "정답 문장을 한 번 듣고 따라 말해 보세요!", item.answerEs);
-  }
-
-  async function runAiRecheck() {
-    const item = currentTurnItem();
-    if (!item || !lastCheckedText || !settings.apiKey) return;
-    const btn = $("aiRecheckBtn");
-    btn.disabled = true;
-    btn.textContent = "확인 중…";
-    const aiRes = await aiGradeVariant(lastCheckedText, item);
-    btn.disabled = false;
-    btn.textContent = "✨ AI 재채점";
-    if (!aiRes) {
-      $("resultBody").textContent = "AI 응답이 지연됐습니다. 다시 시도하거나 계속 진행해 주세요.";
-      return;
-    }
-    if (aiRes.accept) {
-      // 하트 복구 + 방금 추가된 오답 노트 제거 + 정답 전환
-      state.hearts = Math.min(5, state.hearts + 1);
-      $("playHearts").textContent = state.hearts;
-      const targetNorm = normalizeEs(item.answerEs);
-      state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== targetNorm);
-      saveState();
-      handleCorrect(item, `✨ AI 변형 인정: ${aiRes.feedbackKo || "자연스러운 표현이에요!"}`);
-    } else {
-      $("resultBody").textContent = `🤖 AI 피드백: ${aiRes.feedbackKo || "조금 더 자연스러운 표현으로 익혀 보세요."}`;
-      if (aiRes.corrected) $("resultCanonical").textContent = aiRes.corrected;
-      btn.classList.add("hidden");
-    }
-  }
-
-  function handleCorrect(item, msg) {
-    session.answered = true;
-    state.combo += 1;
-    state.maxCombo = Math.max(state.maxCombo, state.combo);
-    session.bestCombo = Math.max(session.bestCombo, state.combo);
-    const xpGain = 10 + Math.min(10, state.combo);
-    session.earnedXp += xpGain;
-    addXp(xpGain);
-
-    // 오답 복습 성공 시 정규화 문장 기준으로 중복 포함 전부 삭제
-    if (item.isReviewItem) {
-      const targetNorm = normalizeEs(item.answerEs);
-      state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== targetNorm);
-      saveState();
-    }
-    // 유용한 표현 2단계(외워 말하기)까지 통과하면 마스터 기록 → 다음 루틴에서 새 표현 출제
-    if (item.exprId && item.exprPhase === "recall") {
-      if (!state.masteredExprIds) state.masteredExprIds = {};
-      state.masteredExprIds[item.exprId] = todayStr();
-      saveState();
-    }
-
-    showResultSheet("ok", `🎉 정답! +${xpGain} XP · ⚡${state.combo}`, item.answerEs, msg, false);
-    speakEs(item.answerEs, () => {
-      if (settings.autoAdvance && session.answered && !$("resultSheet").classList.contains("hidden")) {
-        autoAdvanceTimer = setTimeout(() => {
-          if (session.answered) goNextTurn();
-        }, 650);
-      }
-    });
-  }
-
-  function handleWrong(item, msg, canonical) {
-    session.answered = true;
-    state.combo = 0;
-    state.hearts = Math.max(0, state.hearts - 1);
-    $("playHearts").textContent = state.hearts;
-
-    // 정규화된 스페인어 정답 기준으로 중복 저장 원천 차단
-    const normKey = normalizeEs(item.answerEs);
-    if (normKey && !state.wrongNotes.some((w) => normalizeEs(w.answerEs) === normKey)) {
-      state.wrongNotes.unshift({
-        key: normKey, partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
-        promptKo: item.promptKo || "", answerEs: item.answerEs, alts: item.alts || [],
-        hint: item.hint || item.usage || ""
-      });
-    }
-    saveState();
-
-    showResultSheet("bad", "다시 익혀 봐요 (오답 노트 저장)", canonical, msg, true);
-    speakEs(item.answerEs);
-  }
-
-  function showResultSheet(kind, title, canonical, body, showRetry) {
-    const sheet = $("resultSheet");
-    sheet.className = "result-sheet " + kind;
-    $("resultTitle").textContent = title;
-    $("resultCanonical").textContent = canonical || "";
-    $("resultBody").textContent = body || "";
-    $("retryTurnBtn").classList.toggle("hidden", !showRetry);
-    const canAiRecheck = showRetry && Boolean(settings.apiKey) && session.currentMode !== "tiles" && session.currentMode !== "fill";
-    $("aiRecheckBtn").classList.toggle("hidden", !canAiRecheck);
-    sheet.classList.remove("hidden");
-  }
-
-  function goNextTurn() {
-    cancelAutoAdvance();
-    session.idx += 1;
-    renderTurn();
-  }
-
-  function finishTurnSession() {
-    const starsEarned = session.kind === "scenario" ? 3 : 1;
-    session.earnedStars += starsEarned;
-    state.stars += starsEarned;
-    if (session.scenarioId) {
-      state.scenarioStars[session.scenarioId] = Math.max(state.scenarioStars[session.scenarioId] || 0, starsEarned);
-      // 상황을 완료하면 즉시 다음 상황으로 포인터 이동 (자유 대화까지 안 가도 같은 상황 반복 방지)
-      const finishedIdx = DATA.scenarios.findIndex((s) => s.id === session.scenarioId);
-      if (finishedIdx !== -1) {
-        state.nextScenarioIdx = (finishedIdx + 1) % DATA.scenarios.length;
-      }
-    }
-    saveState();
-
-    showView("summaryView");
-    $("summaryTitle").textContent = `${session.title} 완료!`;
-    $("summaryDesc").textContent = session.isRoutine
-      ? "흐름 아주 좋아요! 다음 단계로 이어서 갈까요?"
-      : "멋지게 완주했어요!";
-    $("sumXp").textContent = "+" + session.earnedXp;
-    $("sumStars").textContent = "+" + session.earnedStars;
-    $("sumCombo").textContent = session.bestCombo;
-    $("summaryNextBtn").classList.toggle("hidden", !session.isRoutine);
-  }
-
-  /* ---------------- 4단계: AI 자유 대화 ---------------- */
-  function startFreeTalk(isRoutine, startTurn = 1) {
-    session.isRoutine = !!isRoutine;
-    session.kind = "freetalk";
-    session.title = "4단계 · AI 자유 대화";
-    session.ftTopic = DATA.freeTalkTopics[state.nextScenarioIdx % DATA.freeTalkTopics.length];
-    session.ftTurn = startTurn;
-    session.ftHistory = [];
-    session.earnedXp = 0;
-
-    showView("playView");
-    $("turnArea").classList.add("hidden");
-    $("freeTalkArea").classList.remove("hidden");
-    $("playStageTitle").textContent = session.title;
-    $("playStageSub").textContent = `${session.ftTurn} / 10`;
-    $("playHearts").textContent = state.hearts;
-    $("playProgressBar").style.width = (((session.ftTurn - 1) / 10) * 100) + "%";
-    $("ftTopicLabel").textContent = "주제: " + session.ftTopic.title;
-    $("ftAiStatus").textContent = settings.apiKey ? "✨ Gemini AI" : "⚠️ 오프라인 모드";
-    $("ftTurnCounter").textContent = `${session.ftTurn} / 10`;
-    $("ftFinishBtn").classList.add("hidden");
-    $("ftInput").value = "";
-    $("chatLog").innerHTML = "";
-
-    session.ftHistory.push({ role: "ai", es: session.ftTopic.openingEs });
-    appendChat("ai", session.ftTopic.openingEs, session.ftTopic.openingKo);
-    if (settings.autoPlayPartner) setTimeout(() => speakEs(session.ftTopic.openingEs), 220);
-  }
-
-  function appendChat(role, es, ko, corrText) {
-    const log = $("chatLog");
-    const b = document.createElement("div");
-    b.className = "bubble " + role;
-    b.innerHTML = `<div>${escapeHtml(es)}</div>`;
-    if (ko) b.innerHTML += `<span class="ko">${escapeHtml(ko)}</span>`;
-    if (corrText) b.innerHTML += `<span class="corr">✏️ ${escapeHtml(corrText)}</span>`;
-    if (role === "ai") {
-      b.style.cursor = "pointer";
-      b.addEventListener("click", () => speakEs(es));
-    }
-    log.appendChild(b);
-    log.scrollTop = log.scrollHeight;
-    return b;
-  }
-
-  function escapeHtml(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-
-  async function sendFreeTalkTurn() {
-    stopVoice(false);
-    const text = $("ftInput").value.trim();
-    if (!text) return;
-    $("ftInput").value = "";
-    $("ftSendBtn").disabled = true;
-
-    const userBubble = appendChat("user", text, "", "");
-    const thinkingBubble = appendChat("ai", "Pensando…", "AI가 내 말을 듣고 답변을 준비 중입니다…");
-
-    session.ftHistory.push({ role: "user", es: text });
-    const res = await aiFreeTalkReply(text, session.ftHistory, session.ftTopic, session.ftTurn);
-    thinkingBubble.remove();
-
-    const corrSummary = [res.correctionEs, res.correctionKo].filter(Boolean).join(" — ");
-    if (corrSummary) {
-      const corrEl = document.createElement("span");
-      corrEl.className = "corr";
-      corrEl.textContent = "✏️ " + corrSummary;
-      userBubble.appendChild(corrEl);
-    }
-    $("ftAiStatus").textContent = res.isFallback ? "⚠️ 오류/오프라인" : "✨ Gemini AI";
-
-    appendChat("ai", res.replyEs, res.replyKo);
-    session.ftHistory.push({ role: "ai", es: res.replyEs });
-
-    addXp(10);
-    session.earnedXp += 10;
-    if (settings.autoPlayPartner) speakEs(res.replyEs);
-
-    if (session.ftTurn >= 10) {
-      $("ftTurnCounter").textContent = "10 / 10 완료!";
-      $("playProgressBar").style.width = "100%";
-      $("ftFinishBtn").classList.remove("hidden");
-    } else {
-      session.ftTurn += 1;
-      $("ftTurnCounter").textContent = `${session.ftTurn} / 10`;
-      $("playStageSub").textContent = `${session.ftTurn} / 10`;
-      $("playProgressBar").style.width = (((session.ftTurn - 1) / 10) * 100) + "%";
-      if (session.isRoutine && routine) { routine.ftTurn = session.ftTurn; saveRoutine(); }
-    }
-    $("ftSendBtn").disabled = false;
-  }
-
-  /* ---------------- 이벤트 ---------------- */
+  /* ---------------- 이벤트 바인딩 ---------------- */
   function bindEvents() {
-    $("startRoutineBtn").addEventListener("click", () => startOrResumeRoutine(false));
-    $("restartRoutineBtn").addEventListener("click", () => startOrResumeRoutine(true));
-    $("quickReviewBtn").addEventListener("click", () => startReview(false));
-    $("quickExprBtn").addEventListener("click", () => startExpressions(false));
-    $("quickFreeBtn").addEventListener("click", () => startFreeTalk(false));
+    document.querySelectorAll("#levelBar .level-chip").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.level = b.getAttribute("data-level") || "a1";
+        saveState();
+        renderHome();
+      });
+    });
+
+    $("startDayBtn").addEventListener("click", () => {
+      const idx = savedProgress && savedProgress.day === state.currentDay ? (savedProgress.idx || 0) : 0;
+      startDayLesson(state.currentDay, idx);
+    });
+    $("restartDayBtn").addEventListener("click", () => {
+      saveProgress(null);
+      startDayLesson(state.currentDay, 0);
+    });
+
+    $("quickReviewBtn").addEventListener("click", () => startWrongReview());
+    $("quickFreeBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false));
+    $("todayVideoBanner").addEventListener("click", () => {
+      const id = $("todayVideoBanner").dataset.vidId;
+      const v = (DATA.videos || []).find((x) => x.id === id) || (DATA.videos || [])[0];
+      if (v) openVideoModal(v);
+    });
 
     $("backHomeBtn").addEventListener("click", () => showView("homeView"));
     $("summaryHomeBtn").addEventListener("click", () => showView("homeView"));
-    $("summaryNextBtn").addEventListener("click", () => advanceRoutineStep());
+    $("summaryNextBtn").addEventListener("click", () => startDayLesson(state.currentDay, 0));
 
     $("autoTtsToggle").addEventListener("click", () => {
       settings.autoPlayPartner = !settings.autoPlayPartner;
@@ -1523,19 +1291,9 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       syncAutoTtsBtn();
     });
 
-    $("partnerBox").addEventListener("click", () => {
-      const it = currentTurnItem();
-      if (it && it.partnerEs) speakEs(it.partnerEs);
-    });
-    $("exprModelBox").addEventListener("click", () => {
-      const it = currentTurnItem();
-      if (it && it.answerEs) speakEs(it.answerEs);
-    });
-    $("replayAnswerBtn").addEventListener("click", () => {
-      cancelAutoAdvance();
-      const it = currentTurnItem();
-      if (it && it.answerEs) speakEs(it.answerEs);
-    });
+    $("partnerBox").addEventListener("click", () => { const it = currentTurnItem(); if (it && it.partnerEs) speakEs(it.partnerEs); });
+    $("exprModelBox").addEventListener("click", () => { const it = currentTurnItem(); if (it && it.answerEs) speakEs(it.answerEs); });
+    $("replayAnswerBtn").addEventListener("click", () => { cancelAutoAdvance(); const it = currentTurnItem(); if (it && it.answerEs) speakEs(it.answerEs); });
 
     $("micBtn").addEventListener("click", () => startVoice("turn"));
     $("ftMicBtn").addEventListener("click", () => startVoice("freetalk"));
@@ -1544,63 +1302,21 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       b.addEventListener("click", () => setInputMode(b.getAttribute("data-mode")));
     });
 
-    $("editSpokenBtn").addEventListener("click", () => {
-      setInputMode("type");
-      if (!settings.showFullKb) $("answerInput").focus();
-    });
-    $("clearSpokenBtn").addEventListener("click", () => {
-      $("answerInput").value = "";
-      updateSpeakBubble("");
-      syncCheckBtn();
-    });
+    $("editSpokenBtn").addEventListener("click", () => { setInputMode("type"); if (!settings.showFullKb) $("answerInput").focus(); });
+    $("clearSpokenBtn").addEventListener("click", () => { $("answerInput").value = ""; updateSpeakBubble(""); syncCheckBtn(); });
 
-    // 컴팩트 1줄 스페인어 특수문자 바
-    $("accentBar").querySelectorAll(".acc-key:not(.toggle)").forEach((btn) => {
-      btn.addEventListener("click", () => insertAtCursor($("answerInput"), btn.textContent));
-    });
-    $("ftAccentBar").querySelectorAll(".acc-key").forEach((btn) => {
-      btn.addEventListener("click", () => insertAtCursor($("ftInput"), btn.textContent));
-    });
-    $("fullKbToggleBtn").addEventListener("click", () => {
-      settings.showFullKb = !settings.showFullKb;
-      saveSettings();
-      applyFullKbState();
-    });
-
-    $("answerInput").addEventListener("input", () => {
-      const it = currentTurnItem();
-      if (session.currentMode === "fill" && it) renderFillPreview(it, $("answerInput").value);
-      syncCheckBtn();
-    });
+    $("accentBar").querySelectorAll(".acc-key:not(.toggle)").forEach((b) => b.addEventListener("click", () => insertAtCursor($("answerInput"), b.textContent)));
+    $("ftAccentBar").querySelectorAll(".acc-key").forEach((b) => b.addEventListener("click", () => insertAtCursor($("ftInput"), b.textContent)));
+    $("fullKbToggleBtn").addEventListener("click", () => { settings.showFullKb = !settings.showFullKb; saveSettings(); applyFullKbState(); });
+    $("answerInput").addEventListener("input", () => syncCheckBtn());
 
     $("hintBtn").addEventListener("click", () => $("hintText").classList.toggle("hidden"));
     $("checkBtn").addEventListener("click", () => checkCurrentAnswer());
-    $("aiRecheckBtn").addEventListener("click", () => runAiRecheck());
     $("nextBtn").addEventListener("click", () => goNextTurn());
-    $("retryTurnBtn").addEventListener("click", () => {
-      session.answered = false;
-      $("resultSheet").classList.add("hidden");
-      startVoice("turn");
-    });
+    $("retryTurnBtn").addEventListener("click", () => { session.answered = false; $("resultSheet").classList.add("hidden"); startVoice("turn"); });
 
     $("ftSendBtn").addEventListener("click", () => sendFreeTalkTurn());
-    $("ftFinishBtn").addEventListener("click", () => {
-      state.stars += 3;
-      saveState();
-      if (session.isRoutine && routine) {
-        routine.completed = true;
-        state.nextScenarioIdx = (state.nextScenarioIdx + 1) % DATA.scenarios.length;
-        saveState();
-        saveRoutine();
-      }
-      showView("summaryView");
-      $("summaryTitle").textContent = "🎉 오늘의 스페인어 루틴 완료!";
-      $("summaryDesc").textContent = "오답 복습부터 AI 자유 대화 10턴까지 모두 완주했어요!";
-      $("sumXp").textContent = "+" + session.earnedXp;
-      $("sumStars").textContent = "+3";
-      $("sumCombo").textContent = state.combo;
-      $("summaryNextBtn").classList.add("hidden");
-    });
+    $("ftFinishBtn").addEventListener("click", () => finishSession());
 
     $("openSettingsBtn").addEventListener("click", () => {
       $("apiKeyInput").value = settings.apiKey || "";
@@ -1608,30 +1324,31 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       $("autoPlayCheck").checked = !!settings.autoPlayPartner;
       $("autoAdvanceCheck").checked = !!settings.autoAdvance;
       $("apiTestStatus").innerHTML = settings.apiKey
-        ? "✅ API 키 저장됨 ([연결 테스트]로 정상 동작 확인 가능)"
+        ? `✅ 저장됨 (모델: ${settings.geminiModel || "자동"}) — [연결 테스트]로 확인`
         : '무료 키 발급: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>';
       $("settingsModal").classList.remove("hidden");
     });
+
     $("testApiBtn").addEventListener("click", async () => {
       const key = $("apiKeyInput").value.trim();
-      if (!key) {
-        $("apiTestStatus").textContent = "⚠️ 먼저 Gemini API 키를 입력해 주세요.";
-        return;
-      }
+      if (!key) { $("apiTestStatus").textContent = "⚠️ 먼저 Gemini API 키를 입력해 주세요."; return; }
       $("testApiBtn").disabled = true;
-      $("apiTestStatus").textContent = "🔄 Gemini 연결 확인 중…";
-      resolvedGeminiModels = null;
+      cachedModelList = null;
+      settings.geminiModel = "";
       try {
-        const r = await callGeminiJson(
-          'Return JSON ONLY: {"ok": true, "msg": "¡Hola!"}',
+        const t0 = performance.now();
+        const { parsed, model } = await callGemini(
+          'Reply with raw JSON only: {"ok":true}',
           key,
-          (msg) => { $("apiTestStatus").textContent = msg; }
+          (m) => { $("apiTestStatus").textContent = m; },
+          8000
         );
-        if (r && r.ok) {
+        const sec = ((performance.now() - t0) / 1000).toFixed(1);
+        if (parsed && parsed.ok) {
           settings.apiKey = key;
+          settings.geminiModel = model;
           saveSettings();
-          const activeModel = (resolvedGeminiModels && resolvedGeminiModels.active) || "gemini";
-          $("apiTestStatus").textContent = `✅ 연결 성공! (${activeModel}) 실시간 AI 자유 대화가 활성화됐습니다.`;
+          $("apiTestStatus").textContent = `✅ 연결 성공! (${model} · ${sec}s)`;
           renderHome();
         } else {
           $("apiTestStatus").textContent = "⚠️ 응답 형식이 예상과 다릅니다.";
@@ -1642,32 +1359,13 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
         $("testApiBtn").disabled = false;
       }
     });
+
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
-    $("todayVideoBanner").addEventListener("click", () => {
-      const id = $("todayVideoBanner").dataset.vidId;
-      const v = (DATA.videos || []).find((x) => x.id === id) || (DATA.videos || [])[0];
-      if (v) openVideoModal(v);
-    });
-    $("closeVideoBtn").addEventListener("click", () => closeVideoModal());
-    $("vmCompleteBtn").addEventListener("click", () => {
-      if (!activeVideo) return;
-      if (!state.watchedVideos) state.watchedVideos = {};
-      if (!state.watchedVideos[activeVideo.id]) {
-        state.watchedVideos[activeVideo.id] = todayStr();
-        addXp(15);
-      }
-      saveState();
-      closeVideoModal();
-      renderHome();
-    });
-    $("refillHeartsBtn").addEventListener("click", () => {
-      state.hearts = 5;
-      saveState();
-      renderHome();
-      alert("하트 5개가 충전되었습니다 ❤️");
-    });
+    $("refillHeartsBtn").addEventListener("click", () => { state.hearts = 5; saveState(); renderHome(); alert("하트 5개가 충전되었습니다 ❤️"); });
     $("saveSettingsBtn").addEventListener("click", () => {
-      settings.apiKey = $("apiKeyInput").value.trim();
+      const newKey = $("apiKeyInput").value.trim();
+      if (newKey !== settings.apiKey) { settings.geminiModel = ""; cachedModelList = null; }
+      settings.apiKey = newKey;
       settings.ttsRate = Number($("ttsRateSelect").value) || 0.9;
       settings.autoPlayPartner = $("autoPlayCheck").checked;
       settings.autoAdvance = $("autoAdvanceCheck").checked;
@@ -1675,6 +1373,15 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       syncAutoTtsBtn();
       renderHome();
       $("settingsModal").classList.add("hidden");
+    });
+
+    $("closeVideoBtn").addEventListener("click", () => closeVideoModal());
+    $("vmCompleteBtn").addEventListener("click", () => {
+      if (!activeVideo) return;
+      if (!state.watchedVideos[activeVideo.id]) { state.watchedVideos[activeVideo.id] = todayStr(); addXp(15); }
+      saveState();
+      closeVideoModal();
+      renderHome();
     });
   }
 
