@@ -70,6 +70,7 @@
     {
       apiKey: "",
       geminiModel: "",
+      geminiFastModel: "",
       ttsRate: 0.9,
       autoPlayPartner: true,
       autoAdvance: true,
@@ -720,34 +721,54 @@
       .map((m) => String(m.name || "").replace(/^models\//, ""))
       .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research|thinking|live|native/i.test(n));
 
-    const score = (n) => {
+    const scoreChat = (n) => {
       let s = 0;
       if (/flash/i.test(n)) s += 100;
-      if (/lite/i.test(n)) s -= 10;
+      if (/lite/i.test(n)) s -= 15;
       if (/preview|exp/i.test(n)) s -= 15;
       const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
       if (ver) s += parseFloat(ver[1]) * 20;
       return s;
     };
-    all.sort((a, b) => score(b) - score(a));
-    const list = all.slice(0, 4);
-    if (!list.length) throw new Error("사용 가능한 Gemini 텍스트 모델이 없습니다.");
-    resolvedGeminiModels = { key, list, active: list[0] };
-    return list;
+    const scoreFast = (n) => {
+      let s = 0;
+      if (/flash-lite/i.test(n)) s += 150;
+      else if (/flash/i.test(n)) s += 90;
+      if (/preview|exp/i.test(n)) s -= 15;
+      const ver = n.match(/gemini-(\d+(?:\.\d+)?)/i);
+      if (ver) s += parseFloat(ver[1]) * 15;
+      return s;
+    };
+    const chatList = [...all].sort((a, b) => scoreChat(b) - scoreChat(a)).slice(0, 4);
+    const fastList = [...all].sort((a, b) => scoreFast(b) - scoreFast(a)).slice(0, 4);
+    if (!chatList.length) throw new Error("사용 가능한 Gemini 텍스트 모델이 없습니다.");
+    resolvedGeminiModels = { key, list: chatList, fastList, active: chatList[0], activeFast: fastList[0] };
+    return chatList;
+  }
+
+  function buildThinkingConfig(model) {
+    // Gemini 3.x+는 thinkingLevel: "low" 사용 (minimal은 3.8-flash에서 400 오류, thinkingBudget:0도 3.x에서 400 오류)
+    const verMatch = String(model || "").match(/gemini-(\d+(?:\.\d+)?)/i);
+    const ver = verMatch ? parseFloat(verMatch[1]) : 3;
+    if (ver >= 3) return { thinkingLevel: "low" };
+    if (ver >= 2.5) return { thinkingBudget: 0 };
+    return null;
   }
 
   async function callGeminiJson(prompt, apiKeyOverride, onProgress, opts = {}) {
     const key = (apiKeyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw new Error("NO_API_KEY");
-    const timeoutMs = opts.timeoutMs || 10000;
-    const maxTokens = opts.maxOutputTokens || 240;
+    const useFast = !!opts.fast;
+    const timeoutMs = opts.timeoutMs || (useFast ? 6000 : 10000);
+    const maxTokens = opts.maxOutputTokens || (useFast ? 100 : 240);
 
-    // 캐시된 정상 모델이 있으면 ListModels 생략하고 바로 호출 (속도 대폭 개선)
     let models = [];
-    if (!opts.forceDiscover && settings.geminiModel && key === settings.apiKey) {
-      models = [settings.geminiModel];
+    const cached = useFast ? settings.geminiFastModel : settings.geminiModel;
+    if (!opts.forceDiscover && cached && key === settings.apiKey) {
+      models = [cached];
     } else {
-      models = await discoverGeminiModels(key, onProgress);
+      await discoverGeminiModels(key, onProgress);
+      models = useFast ? (resolvedGeminiModels.fastList || resolvedGeminiModels.list) : resolvedGeminiModels.list;
     }
 
     let lastErr = null;
@@ -756,25 +777,25 @@
       if (onProgress) onProgress(`🔄 ${model} 연결 중 (${i + 1}/${models.length})…`);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-        const genCfg = {
+        const baseCfg = {
           responseMimeType: "application/json",
-          temperature: 0.4,
+          temperature: useFast ? 0.1 : 0.5,
           maxOutputTokens: maxTokens
         };
-        // 빠른 응답을 위해 thinking 비활성화 시도 (미지원 모델이면 400 시 thinkingConfig 없이 1회 재시도)
-        const doPost = (withThinkingZero) => fetchWithTimeout(url, {
+        const tCfg = buildThinkingConfig(model);
+        const doPost = (includeThinking) => fetchWithTimeout(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: withThinkingZero
-              ? Object.assign({}, genCfg, { thinkingConfig: { thinkingBudget: 0 } })
-              : genCfg
+            generationConfig: includeThinking && tCfg
+              ? Object.assign({}, baseCfg, { thinkingConfig: tCfg })
+              : baseCfg
           })
         }, timeoutMs);
 
         let res = await doPost(true);
-        if (res.status === 400) res = await doPost(false);
+        if (res.status === 400 && tCfg) res = await doPost(false);
 
         if (!res.ok) {
           let errMsg = `HTTP ${res.status}`;
@@ -784,19 +805,22 @@
           } catch {}
           lastErr = new Error(`${model} ${errMsg}`);
           if (res.status === 401 || res.status === 403) throw lastErr;
-          // 캐시 모델이 실패하면 전체 탐색으로 폴백
           if (!opts.forceDiscover && models.length === 1) {
-            settings.geminiModel = "";
+            if (useFast) settings.geminiFastModel = "";
+            else settings.geminiModel = "";
             return await callGeminiJson(prompt, apiKeyOverride, onProgress, Object.assign({}, opts, { forceDiscover: true }));
           }
           continue;
         }
         const data = await res.json();
         const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-        if (resolvedGeminiModels) resolvedGeminiModels.active = model;
-        if (key === settings.apiKey && settings.geminiModel !== model) {
-          settings.geminiModel = model;
-          saveSettings();
+        if (resolvedGeminiModels) {
+          if (useFast) resolvedGeminiModels.activeFast = model;
+          else resolvedGeminiModels.active = model;
+        }
+        if (key === settings.apiKey) {
+          if (useFast && settings.geminiFastModel !== model) { settings.geminiFastModel = model; saveSettings(); }
+          if (!useFast && settings.geminiModel !== model) { settings.geminiModel = model; saveSettings(); }
         }
         return extractJson(txt);
       } catch (e) {
@@ -810,10 +834,10 @@
   async function aiGradeVariant(userInput, item) {
     if (!settings.apiKey) return null;
     try {
-      const prompt = `Spanish tutor. Meaning: "${item.promptKo || item.ko}". Ref: "${item.answerEs || item.es}". User: "${userInput}".
-Accept if natural Spanish with same meaning (minor accent/tú-usted diff ok).
-JSON ONLY: {"accept":boolean,"corrected":"Spanish","feedbackKo":"short Korean"}`;
-      return await callGeminiJson(prompt, null, null, { timeoutMs: 4500, maxOutputTokens: 110 });
+      const prompt = `Spanish tutor. Korean intent: "${item.promptKo || item.ko}". Ref: "${item.answerEs || item.es}". User: "${userInput}".
+Accept if natural Spanish with same meaning (minor accent/tú-usted ok).
+JSON ONLY: {"accept":boolean,"corrected":"Spanish","feedbackKo":"1 short Korean sentence"}`;
+      return await callGeminiJson(prompt, null, null, { fast: true, timeoutMs: 6000, maxOutputTokens: 100 });
     } catch {
       return null;
     }
@@ -1191,10 +1215,10 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("fillSentence").innerHTML = String(item.blankTemplate || "").replace("____", `<span class="fill-blank">${clean}</span>`);
   }
 
-  /* ---------------- 채점 & 하단 슬라이드 시트 (0ms 즉시 채점 + 원탭 AI 재채점) ---------------- */
+  /* ---------------- 채점 & 하단 슬라이드 시트 (초고속 flash-lite AI 기본 채점) ---------------- */
   let lastCheckedText = "";
 
-  function checkCurrentAnswer() {
+  async function checkCurrentAnswer() {
     if (session.answered) return;
     stopVoice(false);
     const item = currentTurnItem();
@@ -1207,6 +1231,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     if (!userText) return;
     lastCheckedText = userText;
 
+    // 1. 정확·변형 일치 시 0ms 즉시 통과
     if (session.currentMode === "fill" && item.blankAnswer && normalizeEs(userText) === normalizeEs(item.blankAnswer)) {
       return handleCorrect(item, "빈칸을 정확히 채웠어요!");
     }
@@ -1214,8 +1239,24 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       return handleCorrect(item, "정확하게 표현했어요!");
     }
 
-    // 대기 시간 0ms로 즉시 결과 표시 (변형 답이면 시트의 [✨ AI 재채점] 버튼으로 원탭 확인)
-    handleWrong(item, "정답 문장을 확인하거나, 내 표현이 맞는 것 같으면 [✨ AI 재채점]을 눌러 보세요.", item.answerEs);
+    // 2. AI 채점 기본 적용 (flash-lite + thinkingLevel:"low"로 초고속 채점)
+    if (settings.apiKey && session.currentMode !== "tiles" && session.currentMode !== "fill") {
+      $("checkBtn").disabled = true;
+      $("checkBtn").textContent = "AI…";
+      const t0 = performance.now();
+      const aiRes = await aiGradeVariant(userText, item);
+      const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      $("checkBtn").disabled = false;
+      $("checkBtn").textContent = "확인";
+      if (aiRes) {
+        if (aiRes.accept) {
+          return handleCorrect(item, `✨ AI 정답 (${sec}s): ${aiRes.feedbackKo || "자연스러운 표현이에요!"}`);
+        }
+        return handleWrong(item, `🤖 AI 피드백 (${sec}s): ${aiRes.feedbackKo || "정답 문장을 확인해 보세요."}`, aiRes.corrected || item.answerEs);
+      }
+    }
+
+    handleWrong(item, "정답 문장을 한 번 듣고 따라 말해 보세요!", item.answerEs);
   }
 
   async function runAiRecheck() {
