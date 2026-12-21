@@ -157,18 +157,30 @@
     return dp[n];
   }
 
+  function canonicalizeVariants(s) {
+    return normalizeEs(s)
+      .replace(/\b(me gustaria|quisiera|querria)\b/g, "quiero")
+      .replace(/\b(disculpe|disculpa|perdona)\b/g, "perdon")
+      .replace(/\b(buenos dias|buenas tardes|buenas noches|buenas)\b/g, "hola")
+      .replace(/\b(muchisimas gracias|muchas gracias)\b/g, "gracias")
+      .replace(/\b(puedes|podria|podrias)\b/g, "puede")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function isLocalMatch(input, item) {
     const normIn = normalizeEs(input);
     if (!normIn) return false;
+    const varIn = canonicalizeVariants(input);
     const candidates = [item.answerEs || item.es, ...(item.alts || [])].filter(Boolean);
     for (const c of candidates) {
       const nc = normalizeEs(c);
-      if (normIn === nc) return true;
+      const vc = canonicalizeVariants(c);
+      if (normIn === nc || varIn === vc) return true;
       const inWords = normIn.split(" ").filter(Boolean);
       const cWords = nc.split(" ").filter(Boolean);
-      // 철자 1~2글자 오타/STT 미세 오차는 즉시 로컬 정답 인정
       if (inWords.length === cWords.length && nc.length >= 8 && levenshtein(normIn, nc) <= 2) return true;
-      if (inWords.length >= cWords.length && similarityScore(normIn, nc) >= 0.92) return true;
+      if (inWords.length >= cWords.length && similarityScore(varIn, vc) >= 0.88) return true;
     }
     return false;
   }
@@ -1179,8 +1191,10 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("fillSentence").innerHTML = String(item.blankTemplate || "").replace("____", `<span class="fill-blank">${clean}</span>`);
   }
 
-  /* ---------------- 채점 & 하단 슬라이드 시트 ---------------- */
-  async function checkCurrentAnswer() {
+  /* ---------------- 채점 & 하단 슬라이드 시트 (0ms 즉시 채점 + 원탭 AI 재채점) ---------------- */
+  let lastCheckedText = "";
+
+  function checkCurrentAnswer() {
     if (session.answered) return;
     stopVoice(false);
     const item = currentTurnItem();
@@ -1191,6 +1205,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       : $("answerInput").value.trim();
 
     if (!userText) return;
+    lastCheckedText = userText;
 
     if (session.currentMode === "fill" && item.blankAnswer && normalizeEs(userText) === normalizeEs(item.blankAnswer)) {
       return handleCorrect(item, "빈칸을 정확히 채웠어요!");
@@ -1199,20 +1214,36 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       return handleCorrect(item, "정확하게 표현했어요!");
     }
 
-    // 타일·빈칸 모드는 로컬 즉시 채점 (0ms). 말하기/타이핑에서 2단어 이상 변형 문장일 때만 빠른 AI 채점 호출
-    const wordCount = normalizeEs(userText).split(" ").filter(Boolean).length;
-    if (settings.apiKey && (session.currentMode === "type" || session.currentMode === "speak") && wordCount >= 2) {
-      $("checkBtn").disabled = true;
-      $("checkBtn").textContent = "채점…";
-      const aiRes = await aiGradeVariant(userText, item);
-      $("checkBtn").textContent = "확인";
-      if (aiRes) {
-        if (aiRes.accept) return handleCorrect(item, `✨ AI 변형 인정: ${aiRes.feedbackKo || "자연스러운 표현이에요!"}`);
-        return handleWrong(item, aiRes.feedbackKo || "정답 문장을 확인해 보세요.", aiRes.corrected || item.answerEs);
-      }
-    }
+    // 대기 시간 0ms로 즉시 결과 표시 (변형 답이면 시트의 [✨ AI 재채점] 버튼으로 원탭 확인)
+    handleWrong(item, "정답 문장을 확인하거나, 내 표현이 맞는 것 같으면 [✨ AI 재채점]을 눌러 보세요.", item.answerEs);
+  }
 
-    handleWrong(item, "정답 문장을 한 번 듣고 따라 말해 보세요!", item.answerEs);
+  async function runAiRecheck() {
+    const item = currentTurnItem();
+    if (!item || !lastCheckedText || !settings.apiKey) return;
+    const btn = $("aiRecheckBtn");
+    btn.disabled = true;
+    btn.textContent = "확인 중…";
+    const aiRes = await aiGradeVariant(lastCheckedText, item);
+    btn.disabled = false;
+    btn.textContent = "✨ AI 재채점";
+    if (!aiRes) {
+      $("resultBody").textContent = "AI 응답이 지연됐습니다. 다시 시도하거나 계속 진행해 주세요.";
+      return;
+    }
+    if (aiRes.accept) {
+      // 하트 복구 + 방금 추가된 오답 노트 제거 + 정답 전환
+      state.hearts = Math.min(5, state.hearts + 1);
+      $("playHearts").textContent = state.hearts;
+      const targetNorm = normalizeEs(item.answerEs);
+      state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== targetNorm);
+      saveState();
+      handleCorrect(item, `✨ AI 변형 인정: ${aiRes.feedbackKo || "자연스러운 표현이에요!"}`);
+    } else {
+      $("resultBody").textContent = `🤖 AI 피드백: ${aiRes.feedbackKo || "조금 더 자연스러운 표현으로 익혀 보세요."}`;
+      if (aiRes.corrected) $("resultCanonical").textContent = aiRes.corrected;
+      btn.classList.add("hidden");
+    }
   }
 
   function handleCorrect(item, msg) {
@@ -1269,6 +1300,8 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("resultCanonical").textContent = canonical || "";
     $("resultBody").textContent = body || "";
     $("retryTurnBtn").classList.toggle("hidden", !showRetry);
+    const canAiRecheck = showRetry && Boolean(settings.apiKey) && session.currentMode !== "tiles" && session.currentMode !== "fill";
+    $("aiRecheckBtn").classList.toggle("hidden", !canAiRecheck);
     sheet.classList.remove("hidden");
   }
 
@@ -1461,6 +1494,7 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
 
     $("hintBtn").addEventListener("click", () => $("hintText").classList.toggle("hidden"));
     $("checkBtn").addEventListener("click", () => checkCurrentAnswer());
+    $("aiRecheckBtn").addEventListener("click", () => runAiRecheck());
     $("nextBtn").addEventListener("click", () => goNextTurn());
     $("retryTurnBtn").addEventListener("click", () => {
       session.answered = false;
