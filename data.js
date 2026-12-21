@@ -88,6 +88,146 @@ window.HABLA_DATA = {
       ko: "도와주셔서 정말 감사합니다.",
       usage: "단순한 Gracias보다 한 단계 더 따뜻한 감사 인사",
       alts: ["Muchas gracias por tu ayuda", "Gracias por su ayuda"]
+    },
+    {
+      id: "expr-13",
+      es: "¿A qué hora abre mañana?",
+      ko: "내일 몇 시에 문을 여나요?",
+      usage: "가게·박물관·식당 영업시간을 물을 때 쓰는 핵심 질문",
+      alts: ["¿A qué hora abren mañana?", "¿Cuándo abre mañana?"]
+    },
+    {
+      id: "expr-14",
+      es: "Solo estoy mirando, gracias.",
+      ko: "그냥 구경만 하는 거예요, 감사합니다.",
+      usage: "상점에서 직원이 다가왔을 때 부담 없이 거절하는 필수 표현",
+      alts: ["Solo miro, gracias", "Estoy mirando solamente, gracias"]
+    },
+    {
+      id: "expr-15",
+      es: "¿Tiene esto en otra talla?",
+      ko: "이거 다른 사이즈도 있나요?",
+      usage: "옷·신발 쇼핑 시 사이즈를 물을 때 바로 쓰는 문장",
+      alts: ["¿Tienen esto en otra talla?", "¿Hay otra talla de esto?"]
+    },
+    {
+      id: "expr-16",
+      es: "¿Me lo puedo probar?",
+      ko: "이거 입어 봐도 될까요?",
+      usage: "탈의실에서 시착해 보고 싶을 때 쓰는 표현 (probarse = 입어보다)",
+      alts: ["¿Puedo probármelo?", "¿Dónde está el probador?"]
+    },
+    {
+      id: "expr-17",
+      es: "Creo que me he perdido.",
+      ko: "저 길을 잃은 것 같아요.",
+      usage: "여행 중 길을 잃었을 때 현지인에게 도움을 청하기 전 꺼내는 한마디",
+      alts: ["Creo que estoy perdido", "Creo que estoy perdida", "Me perdí"]
+    },
+    {
+      id: "expr-18",
+      es: "¿Está muy lejos de aquí?",
+      ko: "여기서 많이 먼가요?",
+      usage: "목적지까지 걸어갈 만한 거리인지 확인할 때 쓰는 질문",
+      alts: ["¿Queda muy lejos de aquí?", "¿Está lejos?"]
+    },
+    {
+      id: "expr-19",
+      es: "¿Puedo sentarme aquí?",
+      ko: "여기 앉아도 될까요?",
+      usage: "카페·기차·공원에서 빈자리를 확인할 때 쓰는 정중한 표현",
+      alts: ["¿Me puedo sentar aquí?", "¿Está libre este asiento?"]
+    },
+    {
+      id: "expr-20",
+      es: "Disculpe, creo que hay un error en la cuenta.",
+      ko: "실례합니다, 계산서에 오류가 있는 것 같아요.",
+      usage: "영수증 금액이 다를 때 예의 바르게 정정을 요청하는 표현",
+      alts: ["Perdón, hay un error en la cuenta", "Creo que la cuenta está mal"]
+    },
+    {
+      id: "expr-21",
+      es: "¿Me puede sacar una foto, por favor?",
+      ko: "사진 한 장 찍어 주실 수 있나요?",
+      usage: "여행지에서 다른 사람에게 사진 촬영을 부탁할 때 가장 자연스러운 말",
+      alts: ["¿Nos puede tomar una foto, por favor?", "¿Me haces una foto, por favor?"]
+    },
+    {
+      id: "expr-22",
+      es: "No me importa, como tú prefieras.",
+      ko: "난 상관없어, 네가 원하는 대로 해.",
+      usage: "친구와 메뉴나 일정을 고를 때 상대에게 맞춰 주는 원어민 구어체",
+      alts: ["Me da igual, como prefieras", "No me importa, lo que tú quieras"]
+    },
+    {
+      id: "expr-23",
+      es: "¿Qué tal si vamos a tomar algo?",
+      ko: "우리 뭐 좀 마시러 가는 거 어때?",
+      usage: "¿Qué tal si + 동사? = '~하는 거 어때?' 가볍게 제안할 때 만능 패턴",
+      alts: ["¿Y si vamos a tomar algo?", "¿Te apetece tomar algo?"]
+    },
+    {
+      id: "expr-24",
+      es: "Lo siento, llegué un poco tarde.",
+      ko: "미안해요, 제가 조금 늦었어요.",
+      usage: "약속에 살짝 늦었을 때 바로 꺼내는 사과 표현",
+      alts: ["Perdón por llegar tarde", "Disculpa, llegué tarde"]
+    },
+    {
+      id: "expr-25",
+      es: "¿Cómo se dice esto en español?",
+      ko: "이걸 스페인어로 어떻게 말하나요?",
+      usage: "대화 중 모르는 단어가 막혔을 때 원어민에게 바로 물어보는 생존 문장",
+      alts: ["¿Cómo se llama esto en español?", "¿Qué significa esto?"]
+    },
+    {
+      id: "expr-26",
+      es: "Necesito cargar mi teléfono.",
+      ko: "제 휴대폰을 충전해야 해요.",
+      usage: "카페나 공항에서 콘센트/충전기를 찾을 때 쓰는 실전 표현",
+      alts: ["Necesito cargar el móvil", "¿Hay un enchufe por aquí?"]
+    },
+    {
+      id: "expr-27",
+      es: "¿Tiene cambio de veinte euros?",
+      ko: "20유로 잔돈 있으세요?",
+      usage: "현금 결제 시 큰 지폐를 낼 때 잔돈 여부를 묻는 표현",
+      alts: ["¿Tiene cambio para veinte euros?", "¿Puede cambiarme veinte euros?"]
+    },
+    {
+      id: "expr-28",
+      es: "Me encantaría volver algún día.",
+      ko: "언젠가 꼭 다시 오고 싶어요.",
+      usage: "여행지나 좋은 식당을 떠나며 여운을 남기는 세련된 표현",
+      alts: ["Quiero volver algún día", "Ojalá pueda volver algún día"]
+    },
+    {
+      id: "expr-29",
+      es: "Hace muy buen tiempo hoy, ¿verdad?",
+      ko: "오늘 날씨가 정말 좋네요, 그렇죠?",
+      usage: "어색함을 깨는 가장 자연스러운 스페인어 스몰토크 시작 문장",
+      alts: ["Qué buen tiempo hace hoy", "Hoy hace un día precioso, ¿verdad?"]
+    },
+    {
+      id: "expr-30",
+      es: "Voy a pensarlo un momento.",
+      ko: "잠시만 생각해 볼게요.",
+      usage: "결정을 바로 내리기 어려울 때 여유를 버는 자연스러운 한마디",
+      alts: ["Déjame pensarlo un momento", "Lo voy a pensar un poco"]
+    },
+    {
+      id: "expr-31",
+      es: "¿A qué hora sale el próximo tren?",
+      ko: "다음 기차는 몇 시에 출발하나요?",
+      usage: "기차역·버스터미널에서 다음 편 출발 시각을 묻는 필수 질문",
+      alts: ["¿Cuándo sale el próximo tren?", "¿A qué hora pasa el próximo tren?"]
+    },
+    {
+      id: "expr-32",
+      es: "Todo salió mejor de lo que esperaba.",
+      ko: "기대했던 것보다 모든 게 더 잘 풀렸어요.",
+      usage: "하루를 돌아보거나 여행 소감을 말할 때 쓰는 고급스러운 일상 회화",
+      alts: ["Todo fue mejor de lo que esperaba", "Salió mucho mejor de lo esperado"]
     }
   ],
 

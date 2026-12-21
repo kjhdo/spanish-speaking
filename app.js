@@ -39,6 +39,7 @@
       wrongNotes: [],
       scenarioStars: {},
       watchedVideos: {},
+      masteredExprIds: {},
       nextScenarioIdx: 0
     },
     safeJson(localStorage.getItem(STORE_KEY), {})
@@ -926,12 +927,13 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     $("quickReviewCount").textContent = state.wrongNotes.length;
     $("routineEta").textContent = wrongLen > 0 ? "약 15분" : "약 12분";
 
-    const nextSc = DATA.scenarios[state.nextScenarioIdx % DATA.scenarios.length];
+    const nextSc = pickNextUncompletedScenario();
     $("routineScenarioLabel").textContent = `${nextSc.icon} ${nextSc.title} (8턴)`;
 
     const stepOrder = ["review", "expressions", "scenario", "freetalk"];
     const stepItems = document.querySelectorAll("#routineStepList li");
-    if (routine && !routine.completed) {
+    const isTodayRoutineActive = routine && !routine.completed && (!routine.date || routine.date === todayStr());
+    if (isTodayRoutineActive) {
       $("startRoutineBtn").textContent = "▶️ 루틴 이어하기";
       $("restartRoutineBtn").classList.remove("hidden");
       const curIdx = stepOrder.indexOf(routine.step);
@@ -1022,9 +1024,25 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
   }
 
   /* ---------------- 루틴 진행 ---------------- */
+  function pickNextUncompletedScenario() {
+    // 아직 별(완료 기록)이 없는 상황을 우선 선택해 이미 배운 상황 반복 방지
+    const n = DATA.scenarios.length;
+    for (let i = 0; i < n; i++) {
+      const idx = (state.nextScenarioIdx + i) % n;
+      const sc = DATA.scenarios[idx];
+      if (!state.scenarioStars[sc.id]) {
+        state.nextScenarioIdx = idx;
+        return sc;
+      }
+    }
+    return DATA.scenarios[state.nextScenarioIdx % n];
+  }
+
   function startOrResumeRoutine(forceNew) {
-    if (forceNew || !routine || routine.completed) {
-      const sc = DATA.scenarios[state.nextScenarioIdx % DATA.scenarios.length];
+    // 날짜가 바뀐 이전 루틴은 자동으로 새 오늘 루틴으로 갱신
+    const isStaleDay = routine && routine.date && routine.date !== todayStr();
+    if (forceNew || !routine || routine.completed || isStaleDay) {
+      const sc = pickNextUncompletedScenario();
       routine = {
         date: todayStr(),
         step: state.wrongNotes.length > 0 ? "review" : "expressions",
@@ -1089,13 +1107,24 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
   }
 
   function startExpressions(isRoutine, startIdx = 0) {
-    const offset = (state.nextScenarioIdx * 2) % DATA.expressions.length;
-    const picked = [];
-    for (let i = 0; i < 8; i++) picked.push(DATA.expressions[(offset + i) % DATA.expressions.length]);
+    if (!state.masteredExprIds) state.masteredExprIds = {};
+    // 아직 마스터하지 않은 새 표현 8개를 우선 선별 (전부 마스터하면 1회전 리셋)
+    let unlearned = DATA.expressions.filter((e) => !state.masteredExprIds[e.id]);
+    if (unlearned.length < 8) {
+      const rest = DATA.expressions.filter((e) => state.masteredExprIds[e.id]);
+      if (unlearned.length === 0) {
+        state.masteredExprIds = {};
+        saveState();
+        unlearned = DATA.expressions.slice();
+      } else {
+        unlearned = unlearned.concat(rest);
+      }
+    }
+    const picked = unlearned.slice(0, 8);
     const items = [];
     picked.forEach((e, i) => {
-      items.push({ exprPhase: "repeat", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
-      items.push({ exprPhase: "recall", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
+      items.push({ exprId: e.id, exprPhase: "repeat", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
+      items.push({ exprId: e.id, exprPhase: "recall", exprNum: i + 1, promptKo: e.ko, answerEs: e.es, alts: e.alts || [], usage: e.usage, mode: "speak" });
     });
     beginTurnSession({ isRoutine, kind: "expressions", title: "2단계 · 유용한 표현", role: "표현 연습", items, idx: Math.min(startIdx, items.length - 1) });
   }
@@ -1302,6 +1331,12 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
       state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== targetNorm);
       saveState();
     }
+    // 유용한 표현 2단계(외워 말하기)까지 통과하면 마스터 기록 → 다음 루틴에서 새 표현 출제
+    if (item.exprId && item.exprPhase === "recall") {
+      if (!state.masteredExprIds) state.masteredExprIds = {};
+      state.masteredExprIds[item.exprId] = todayStr();
+      saveState();
+    }
 
     showResultSheet("ok", `🎉 정답! +${xpGain} XP · ⚡${state.combo}`, item.answerEs, msg, false);
     speakEs(item.answerEs, () => {
@@ -1358,6 +1393,11 @@ Return JSON ONLY: {"correctionEs": "", "correctionKo": "", "replyEs": "", "reply
     state.stars += starsEarned;
     if (session.scenarioId) {
       state.scenarioStars[session.scenarioId] = Math.max(state.scenarioStars[session.scenarioId] || 0, starsEarned);
+      // 상황을 완료하면 즉시 다음 상황으로 포인터 이동 (자유 대화까지 안 가도 같은 상황 반복 방지)
+      const finishedIdx = DATA.scenarios.findIndex((s) => s.id === session.scenarioId);
+      if (finishedIdx !== -1) {
+        state.nextScenarioIdx = (finishedIdx + 1) % DATA.scenarios.length;
+      }
     }
     saveState();
 
