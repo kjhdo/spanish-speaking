@@ -9,10 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="HablaLab">
-<link rel="manifest" href="manifest.json?v=14">
+<link rel="manifest" href="manifest.json?v=15">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=14">
+<link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
 
@@ -66,10 +66,11 @@
       <p id="todayDayGoal" class="day-goal"></p>
 
       <div class="lesson-arc" id="lessonArc">
-        <div class="arc-item" id="arcReview"><b>🔁 어제 복습</b> <span id="arcReviewSub">Day 1은 생략</span></div>
-        <div class="arc-item"><b>✨ 오늘 패턴</b> <span id="arcPatternSub">짧은 핵심 4문장</span></div>
-        <div class="arc-item"><b>🎭 실전 적용</b> <span>방금 배운 4문장으로 대화</span></div>
-        <div class="arc-item"><b>💬 AI 미니 대화</b> <span>5턴 (오늘 표현 써보기)</span></div>
+        <div class="arc-item" id="arcReview"><b>1. 🔁 지난 시간 복습</b> <span id="arcReviewSub">Day 1은 생략</span></div>
+        <div class="arc-item"><b>2. 📺 레벨별 유튜브 시청</b> <span id="arcVideoSub">3분 워밍업 영상</span></div>
+        <div class="arc-item"><b>3. ✨ 레벨별 표현 연습</b> <span id="arcPatternSub">핵심 4문장 + 실전 대화</span></div>
+        <div class="arc-item"><b>4. 🔤 핵심 단어 연습</b> <span>오늘 단어 4개 말하기·퀴즈</span></div>
+        <div class="arc-item"><b>5. 💬 AI 자유 대화</b> <span>5턴 (오늘 표현 써보기)</span></div>
       </div>
 
       <div class="routine-actions">
@@ -206,6 +207,8 @@
             <div id="tileAnswerZone" class="tile-answer-zone" aria-label="배치된 단어"></div>
             <div id="tilePoolZone" class="tile-pool-zone" aria-label="단어 후보"></div>
           </div>
+
+          <div id="vocabChoices" class="vocab-choices hidden" aria-label="단어 선택지"></div>
         </div>
       </div>
 
@@ -237,12 +240,35 @@
       </div>
     </div>
 
-    <!-- ===== 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴) ===== -->
+    <!-- ===== 2단계: 레슨 내 레벨별 유튜브 시청 ===== -->
+    <div id="videoStageArea" class="stage-body hidden">
+      <div class="stage-scroll">
+        <div class="phase-ribbon">
+          <span class="pill-tag warm">📺 2단계 · 레벨별 유튜브 시청</span>
+          <span id="vsLevelTag" class="level-mini">EN 설명</span>
+        </div>
+        <h2 id="vsTitle" class="vs-title">영상 제목</h2>
+        <div class="video-frame-wrap">
+          <iframe id="vsIframe" title="레슨 스페인어 영상" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+        </div>
+        <p id="vsChannel" class="vm-channel"></p>
+        <p id="vsSummary" class="vm-summary"></p>
+      </div>
+      <div class="bottom-dock">
+        <div class="vs-dock-row">
+          <button id="vsSkipBtn" class="ghost-btn compact" type="button">건너뛰기</button>
+          <button id="vsNextBtn" class="primary-btn" type="button">✅ 시청 완료 · 표현 연습으로 →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 5단계: 오늘 표현으로 AI 미니 자유 대화 (5턴) ===== -->
     <div id="freeTalkArea" class="stage-body hidden">
       <div class="ft-topic-bar">
         <span id="ftTopicLabel">💬 오늘 표현 써보기</span>
         <span id="ftAiStatus" class="mini-chip">✨ AI</span>
         <span id="ftTurnCounter">1 / 5</span>
+        <button id="ftSkipBtn" class="mini-chip" type="button">마치기</button>
       </div>
       <div id="ftMissionBox" class="ft-mission-box"></div>
       <div id="chatLog" class="chat-log"></div>
@@ -266,7 +292,7 @@
           <textarea id="ftInput" class="ft-input" rows="1" placeholder="말하거나 스페인어로 입력..." autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
           <button id="ftSendBtn" class="ft-send-btn" type="button">전송</button>
         </div>
-        <button id="ftFinishBtn" class="primary-btn" type="button" style="margin-top:8px">🎉 오늘 레슨 완료하기</button>
+        <button id="ftFinishBtn" class="primary-btn hidden" type="button" style="margin-top:8px">🎉 오늘 레슨 완료하기</button>
       </div>
     </div>
   </section>
@@ -293,7 +319,7 @@
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
   <div class="modal-card">
     <div class="modal-head">
-      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v14</small></h3>
+      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v15</small></h3>
       <button id="closeSettingsBtn" class="icon-btn small" aria-label="닫기">✕</button>
     </div>
 
@@ -354,7 +380,7 @@
   </div>
 </div>
 
-<script src="data.js?v=14"></script>
-<script src="app.js?v=14"></script>
+<script src="data.js?v=15"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

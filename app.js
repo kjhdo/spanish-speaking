@@ -158,6 +158,17 @@
     return (2 * hit) / (wa.length + wb.length);
   }
 
+  // 실시간 발화 중 자동 통과: 반드시 목표 문장 전체(por favor 등 끝까지)를 말했을 때만 통과
+  function isExactTargetMatch(input, item) {
+    const normIn = normalizeEs(input);
+    const normTarget = normalizeEs(item.answerEs);
+    if (!normIn || !normTarget) return false;
+    if (normIn === normTarget) return true;
+    const inW = normIn.split(" ").filter(Boolean);
+    const tW = normTarget.split(" ").filter(Boolean);
+    return inW.length >= tW.length && normTarget.length >= 6 && levenshtein(normIn, normTarget) <= 1;
+  }
+
   function isLocalMatch(input, item) {
     const normIn = normalizeEs(input);
     if (!normIn) return false;
@@ -514,12 +525,20 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     if (session.currentMode === "tiles") applySpeechToTiles(text);
     syncCheckBtn();
 
-    if (isLocalMatch(text, item)) {
+    // 실시간 발화 중에는 목표 문장 전체(예: por favor 끝까지)를 다 말했을 때만 즉시 정답!
+    // 짧은 변형(alts)은 말하기가 끝난 뒤(isFinal 또는 확인 버튼)에 판정해 도중 끊김 방지
+    if (isExactTargetMatch(text, item)) {
       stopVoice(false);
       handleCorrect(item, "🎙️ 말하기로 바로 맞혔어요!");
       return;
     }
-    if (isFinal) $("speakBubbleTools").classList.remove("hidden");
+    if (isFinal) {
+      if (isLocalMatch(text, item)) {
+        handleCorrect(item, "🎙️ 자연스러운 변형 표현으로 맞혔어요!");
+        return;
+      }
+      $("speakBubbleTools").classList.remove("hidden");
+    }
   }
 
   function updateSpeakBubble(text) {
@@ -740,15 +759,23 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   function currentTurnItem() { return session.items[session.idx] || null; }
 
+  function pickVideoForDay(dayObj) {
+    const videos = DATA.videos || [];
+    if (!videos.length) return null;
+    const levelMatched = videos.filter((v) => Array.isArray(v.levels) && v.levels.includes(state.level));
+    const pool = levelMatched.length ? levelMatched : videos;
+    return pool[(dayObj.day - 1) % pool.length] || videos[0];
+  }
+
   function buildDayQueue(dayObj) {
     const queue = [];
 
-    // 1. 어제(Day N-1) 복습 3문장 — 어제 학습과 자연스럽게 연결!
+    // 1. 지난 시간(Day N-1) 복습 3문장
     if (dayObj.day > 1) {
       const prevDay = getDayObj(dayObj.day - 1);
       prevDay.patterns.slice(0, 3).forEach((p, i) => {
         queue.push({
-          phaseLabel: `🔁 어제 복습 (Day ${prevDay.day}) ${i + 1}/3`,
+          phaseLabel: `1단계 · 지난 시간 복습 ${i + 1}/3`,
           phaseType: "recall",
           patternId: p.id,
           promptKo: p.ko,
@@ -759,10 +786,20 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       });
     }
 
-    // 2. 오늘 핵심 패턴 4개 (따라 말하기 → 뜻만 보고 말하기)
+    // 2. 레벨별 유용한 유튜브 시청
+    const dayVideo = pickVideoForDay(dayObj);
+    if (dayVideo) {
+      queue.push({
+        phaseLabel: "2단계 · 레벨별 유튜브 시청",
+        phaseType: "video",
+        video: dayVideo
+      });
+    }
+
+    // 3. 레벨별 유용한 표현 연습 (핵심 4패턴 따라 말하기 → 외워 말하기 → 실전 4턴 대화)
     dayObj.patterns.forEach((p, i) => {
       queue.push({
-        phaseLabel: `✨ 오늘 패턴 ${i + 1}/4 · 따라 말하기`,
+        phaseLabel: `3단계 · 표현 ${i + 1}/4 따라 말하기`,
         phaseType: "repeat",
         patternId: p.id,
         promptKo: p.ko,
@@ -771,7 +808,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
         tip: p.tip
       });
       queue.push({
-        phaseLabel: `🧠 오늘 패턴 ${i + 1}/4 · 외워 말하기`,
+        phaseLabel: `3단계 · 표현 ${i + 1}/4 외워 말하기`,
         phaseType: "recall",
         patternId: p.id,
         promptKo: p.ko,
@@ -781,11 +818,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       });
     });
 
-    // 3. 방금 배운 4패턴으로 실전 대화 4턴!
     dayObj.dialogue.forEach((d, i) => {
       const p = dayObj.patterns[d.patternIdx] || dayObj.patterns[0];
       queue.push({
-        phaseLabel: `🎭 실전 대화 ${i + 1}/4`,
+        phaseLabel: `3단계 · 실전 대화 ${i + 1}/4`,
         phaseType: "dialogue",
         patternId: p.id,
         partnerRole: dayObj.theme,
@@ -795,6 +831,32 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
         answerEs: esFor(p),
         a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
         tip: p.tip
+      });
+    });
+
+    // 4. 오늘 핵심 단어 연습 (4단어: 말하기 또는 4지선다)
+    const allVocabPool = DATA.days.flatMap((d) => (d.vocab || []).map((v) => v.es));
+    (dayObj.vocab || []).forEach((v, i) => {
+      const distractors = allVocabPool.filter((x) => normalizeEs(x) !== normalizeEs(v.es));
+      const pickedDist = [];
+      while (pickedDist.length < 3 && distractors.length) {
+        const r = Math.floor(Math.random() * distractors.length);
+        const w = distractors.splice(r, 1)[0];
+        if (!pickedDist.includes(w)) pickedDist.push(w);
+      }
+      const choices = [v.es, ...pickedDist];
+      for (let j = choices.length - 1; j > 0; j--) {
+        const k = Math.floor(Math.random() * (j + 1));
+        [choices[j], choices[k]] = [choices[k], choices[j]];
+      }
+      queue.push({
+        phaseLabel: `4단계 · 핵심 단어 ${i + 1}/${dayObj.vocab.length}`,
+        phaseType: "vocab",
+        promptKo: v.ko,
+        answerEs: v.es,
+        choices,
+        alts: [],
+        tip: v.tip || ""
       });
     });
 
@@ -812,6 +874,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
     showView("playView");
     $("turnArea").classList.remove("hidden");
+    $("videoStageArea").classList.add("hidden");
     $("freeTalkArea").classList.add("hidden");
     renderTurn();
   }
@@ -839,6 +902,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
     showView("playView");
     $("turnArea").classList.remove("hidden");
+    $("videoStageArea").classList.add("hidden");
     $("freeTalkArea").classList.add("hidden");
     renderTurn();
   }
@@ -846,6 +910,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function renderTurn() {
     cancelAutoAdvance();
     stopVoice(false);
+    $("vsIframe").src = "";
     const item = currentTurnItem();
     if (!item) {
       if (session.kind === "day" && session.dayObj) {
@@ -865,14 +930,35 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("playProgressBar").style.width = ((session.idx / session.items.length) * 100) + "%";
     $("resultSheet").classList.add("hidden");
 
+    // 2단계: 레슨 내 유튜브 시청 화면
+    if (item.phaseType === "video" && item.video) {
+      const v = item.video;
+      $("turnArea").classList.add("hidden");
+      $("freeTalkArea").classList.add("hidden");
+      $("videoStageArea").classList.remove("hidden");
+      $("vsLevelTag").textContent = `${v.langTag} · ${v.duration}`;
+      $("vsTitle").textContent = v.title;
+      $("vsChannel").textContent = `${v.channel} · ${DATA.levels[state.level].label}`;
+      $("vsSummary").textContent = v.summary;
+      $("vsIframe").src = `https://www.youtube-nocookie.com/embed/${v.videoId}?rel=0&cc_load_policy=1`;
+      return;
+    }
+
+    $("videoStageArea").classList.add("hidden");
+    $("freeTalkArea").classList.add("hidden");
+    $("turnArea").classList.remove("hidden");
+
     $("phaseBadge").textContent = item.phaseLabel;
     $("levelMiniBadge").textContent = DATA.levels[state.level].label;
 
     const isRepeat = item.phaseType === "repeat";
     const isDialogue = item.phaseType === "dialogue" && item.partnerEs;
+    const isVocab = item.phaseType === "vocab";
 
     $("partnerBox").classList.toggle("hidden", !isDialogue);
     $("exprModelBox").classList.toggle("hidden", !isRepeat);
+    $("vocabChoices").classList.toggle("hidden", !isVocab);
+    $("modeSwitch").classList.toggle("hidden", isVocab);
 
     if (isRepeat) {
       $("exprPhaseBadge").textContent = "듣고 소리 내어 따라 말해 보세요";
@@ -886,6 +972,9 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       $("partnerKo").textContent = item.partnerKo || "";
       $("promptLabel").textContent = "방금 배운 표현으로 대답해 보세요";
       if (settings.autoPlayPartner) setTimeout(() => speakEs(item.partnerEs), 200);
+    } else if (isVocab) {
+      $("promptLabel").textContent = "스페인어 단어를 말하거나 아래에서 고르세요";
+      renderVocabChoices(item);
     } else {
       $("promptLabel").textContent = "한국어 뜻만 보고 스페인어로 말해 보세요";
     }
@@ -897,7 +986,33 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     updateSpeakBubble("");
 
     setInputMode("speak", item);
+    if (isVocab) {
+      $("answerModeLabel").textContent = "말하기 또는 선택";
+    }
     syncCheckBtn();
+  }
+
+  function renderVocabChoices(item) {
+    const box = $("vocabChoices");
+    box.innerHTML = "";
+    (item.choices || []).forEach((word) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vocab-choice-btn";
+      btn.textContent = word;
+      btn.addEventListener("click", () => {
+        if (session.answered) return;
+        stopVoice(false);
+        if (normalizeEs(word) === normalizeEs(item.answerEs)) {
+          btn.classList.add("correct");
+          handleCorrect(item, "단어를 정확히 맞혔어요!");
+        } else {
+          btn.classList.add("wrong");
+          handleWrong(item, `정답 단어는 '${item.answerEs}'입니다.`, item.answerEs);
+        }
+      });
+      box.appendChild(btn);
+    });
   }
 
   function setInputMode(mode, item = currentTurnItem()) {
@@ -1027,10 +1142,12 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
     showView("playView");
     $("turnArea").classList.add("hidden");
+    $("videoStageArea").classList.add("hidden");
     $("freeTalkArea").classList.remove("hidden");
-    $("playStageTitle").textContent = `Day ${targetDay.day} · 미니 자유 대화`;
+    $("ftFinishBtn").classList.add("hidden");
+    $("playStageTitle").textContent = `Day ${targetDay.day} · 5단계 AI 자유 대화`;
     $("playStageSub").textContent = "1 / 5";
-    $("playProgressBar").style.width = "85%";
+    $("playProgressBar").style.width = "88%";
     $("ftTopicLabel").textContent = `${targetDay.icon} ${targetDay.title}`;
     $("ftAiStatus").textContent = settings.apiKey ? `✨ ${settings.geminiModel || "Gemini AI"}` : "⚠️ 오프라인";
     $("ftTurnCounter").textContent = "1 / 5";
@@ -1092,6 +1209,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     if (session.ftTurn >= 5) {
       $("ftTurnCounter").textContent = "5 / 5 완료!";
       $("playProgressBar").style.width = "100%";
+      $("ftFinishBtn").classList.remove("hidden");
     } else {
       session.ftTurn += 1;
       $("ftTurnCounter").textContent = `${session.ftTurn} / 5`;
@@ -1171,12 +1289,14 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       : "어제에서 오늘로 이어지는 말하기 코스";
 
     const curDay = getDayObj(state.currentDay);
+    const curVid = pickVideoForDay(curDay);
     $("todayDayBadge").textContent = `DAY ${curDay.day} · ${DATA.levels[state.level].label}`;
     $("todayDayTitle").textContent = `${curDay.icon} ${curDay.title}`;
     $("todayDayGoal").textContent = curDay.goalKo;
-    $("arcReviewSub").textContent = curDay.day > 1 ? `Day ${curDay.day - 1} 핵심 3문장` : "Day 1은 새 패턴부터!";
-    $("arcPatternSub").textContent = `핵심 4문장 (${DATA.levels[state.level].label})`;
-    $("todayDayEta").textContent = curDay.day > 1 ? "약 9분" : "약 7분";
+    $("arcReviewSub").textContent = curDay.day > 1 ? `Day ${curDay.day - 1} 핵심 3문장` : "Day 1은 영상부터!";
+    $("arcVideoSub").textContent = curVid ? `${curVid.langTag} · ${curVid.duration}` : "3분 워밍업";
+    $("arcPatternSub").textContent = `핵심 4문장 + 실전 대화 (${DATA.levels[state.level].label})`;
+    $("todayDayEta").textContent = curDay.day > 1 ? "약 12분" : "약 10분";
 
     const canResume = savedProgress && savedProgress.day === curDay.day && savedProgress.idx > 0;
     $("startDayBtn").textContent = canResume ? `▶️ Day ${curDay.day} 이어하기` : `🎙️ Day ${curDay.day} 시작하기`;
@@ -1317,6 +1437,22 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
     $("ftSendBtn").addEventListener("click", () => sendFreeTalkTurn());
     $("ftFinishBtn").addEventListener("click", () => finishSession());
+    $("ftSkipBtn").addEventListener("click", () => finishSession());
+
+    $("vsSkipBtn").addEventListener("click", () => {
+      $("vsIframe").src = "";
+      goNextTurn();
+    });
+    $("vsNextBtn").addEventListener("click", () => {
+      const it = currentTurnItem();
+      if (it && it.video && !state.watchedVideos[it.video.id]) {
+        state.watchedVideos[it.video.id] = todayStr();
+        addXp(15);
+        session.earnedXp += 15;
+      }
+      $("vsIframe").src = "";
+      goNextTurn();
+    });
 
     $("openSettingsBtn").addEventListener("click", () => {
       $("apiKeyInput").value = settings.apiKey || "";
