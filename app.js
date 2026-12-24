@@ -415,7 +415,8 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   /* ---------------- 음성 인식 (5초 침묵 대기) ---------------- */
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  const voice = { rec: null, active: false, target: "turn", committed: "", interim: "", hasSpoken: false, lastSpeechAt: 0, rafId: null };
+  const IS_ANDROID = /Android/i.test(navigator.userAgent);
+  const voice = { error: "", rec: null, active: false, target: "turn", committed: "", interim: "", hasSpoken: false, lastSpeechAt: 0, rafId: null };
 
   function startVoice(target) {
     if (!SpeechRec) { alert("이 브라우저에서는 음성 인식을 지원하지 않습니다."); return; }
@@ -431,6 +432,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     voice.committed = "";
     voice.interim = "";
     voice.hasSpoken = false;
+    voice.error = "";
     voice.lastSpeechAt = Date.now();
     if (target === "turn") {
       $("speakBubble").classList.add("active");
@@ -455,13 +457,16 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
       rec.onresult = (e) => {
         if (voice.rec !== rec) return; // 중지 후 늦게 온 결과가 다음 문장에 들어가지 않게
-        let f = "", inter = "";
+        const parts = [];
         for (let i = 0; i < e.results.length; i++) {
-          const r = e.results[i];
-          const t = (r[0] && r[0].transcript) || "";
-          if (r.isFinal) f += " " + t; else inter += " " + t;
+          const t = ((e.results[i][0] && e.results[i][0].transcript) || "").trim();
+          if (!t) continue;
+          // 안드로이드 Chrome은 앞 내용을 포함한 결과를 겹쳐 보내기도 한다 → 이어 붙이지 않고 교체
+          const prev = parts.length ? normalizeEs(parts[parts.length - 1]) : "";
+          if (IS_ANDROID && prev && (normalizeEs(t) + " ").startsWith(prev + " ")) parts[parts.length - 1] = t;
+          else parts.push(t);
         }
-        instText = (f + " " + inter).replace(/\s+/g, " ").trim();
+        instText = parts.join(" ").replace(/\s+/g, " ").trim();
         if (instText) { voice.hasSpoken = true; voice.lastSpeechAt = Date.now(); }
         const combined = (voice.committed + " " + instText).replace(/\s+/g, " ").trim();
         voice.interim = instText;
@@ -469,6 +474,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       };
 
       rec.onerror = (e) => {
+        voice.error = e.error || "";
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           stopVoice(false);
           alert("마이크 권한을 허용해 주세요.");
@@ -482,7 +488,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
       voice.rec = rec;
       rec.start();
-    } catch { stopVoice(false); }
+    } catch { voice.error = "start"; stopVoice(true); }
   }
 
   function startSilenceLoop() {
@@ -513,7 +519,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       const combined = (voice.committed + " " + voice.interim).replace(/\s+/g, " ").trim();
       if (combined) onVoiceTranscript(combined, true);
       else if (voice.target === "turn" && !$("answerInput").value.trim()) updateSpeakBubble("");
-      else if (voice.target === "shadow") $("shSpoken").classList.add("hidden");
+      else if (voice.target === "shadow") showNotHeard();
     }
   }
 
@@ -524,7 +530,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       $("micTimer").classList.toggle("hidden", !on);
     } else if (voice.target === "shadow") {
       $("shMicBtn").classList.toggle("listening", on);
-      $("shMicLabel").textContent = on ? "듣는 중…" : "따라 말하기";
+      $("shMicLabel").textContent = on ? "다 말했어요" : "따라 말하기";
       $("shMicTimer").classList.toggle("hidden", !on);
     } else {
       $("ftMicBtn").classList.toggle("listening", on);
@@ -1645,9 +1651,9 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     segs.forEach((s, i) => {
       const row = document.createElement("div");
       row.className = "sh-seg" + (i === sh.idx ? " on" : "");
-      row.innerHTML = `<button class="sh-seg-main" type="button"><time>${fmtTime(s.start)}</time><span>${s.done ? "✅ " : ""}${escapeHtml(s.es)}<small>${escapeHtml(s.ko)}</small></span></button>
+      row.innerHTML = `<button class="sh-seg-main" type="button"><time>${fmtTime(s.start)}</time><span>${s.done ? "✅ " : s.best != null ? `<i class="seg-score">${s.best}%</i> ` : ""}${escapeHtml(s.es)}<small>${escapeHtml(s.ko)}</small></span></button>
         <button class="sh-seg-side" type="button" aria-label="구간 삭제">🗑</button>`;
-      row.children[0].addEventListener("click", () => selectSeg(i, true));
+      row.children[0].addEventListener("click", () => { if (!finishIfListening()) selectSeg(i, true); });
       row.children[1].addEventListener("click", () => {
         if (!confirm(`이 구간을 삭제할까요?\n${s.es}`)) return;
         stopVoice(false);
@@ -1686,45 +1692,114 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function showShadowListening() {
     sh.passed = false;
     $("shSegEs").textContent = currentSeg().es;
-    $("shSpoken").classList.remove("hidden");
-    $("shSpokenText").textContent = "듣는 중… 천천히 따라 말하세요";
-    $("shSpokenText").classList.add("placeholder");
-    $("shFeedback").textContent = "";
+    showVerdict("", "", "듣는 중… 다 말한 뒤 ‘다 말했어요’를 누르면 바로 판정해요");
   }
 
-  /* 따라 말하기 판정: 레슨과 같은 기준(문장 끝까지), 틀려도 하트 차감·오답 저장 없음 */
+  function showVerdict(kind, title, spoken) {
+    const box = $("shSpoken");
+    box.className = "speak-bubble" + (kind ? " verdict-" + kind : "");
+    $("shFeedback").textContent = title;
+    $("shFeedback").classList.toggle("hidden", !title);
+    $("shSpokenText").textContent = spoken;
+    $("shSpokenText").classList.toggle("placeholder", !kind);
+    box.scrollIntoView({ block: "nearest" });
+  }
+
+  function showNotHeard() {
+    const why = {
+      network: "음성 인식 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.",
+      "audio-capture": "마이크를 쓸 수 없어요. 다른 앱이 마이크를 쓰고 있는지 확인해 주세요.",
+      "language-not-supported": "이 기기에서 스페인어 음성 인식을 지원하지 않아요."
+    }[voice.error] || "마이크 가까이에서 다시 한번 말해 보세요.";
+    showVerdict("none", "🎤 목소리를 듣지 못했어요", why);
+  }
+
+  // 말하는 중에 다른 버튼을 누르면 버리지 않고 먼저 판정한다
+  function finishIfListening() {
+    if (!voice.active || voice.target !== "shadow") return false;
+    stopVoice(true);
+    return true;
+  }
+
+  /* 숫자·시각·기호를 읽는 말로 통일 ("11:30" = "once y media", "45 €" = "45 euros") */
+  function numToEs(n) {
+    const low = "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte veintiuno veintidos veintitres veinticuatro veinticinco veintiseis veintisiete veintiocho veintinueve".split(" ");
+    const tens = ["", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa"];
+    const hund = ["", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos"];
+    if (n < 30) return low[n];
+    if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? " y " + low[n % 10] : "");
+    if (n === 100) return "cien";
+    if (n < 1000) return hund[Math.floor(n / 100)] + (n % 100 ? " " + numToEs(n % 100) : "");
+    return String(n);
+  }
+
+  function spokenForm(text, clock) {
+    let s = String(text || "").replace(/€/g, " euros ");
+    if (clock) s = s.replace(/\b(\d{1,2})([0-5]\d)\b/g, "$1:$2"); // "1130" → "11:30"
+    s = s.replace(/\b(\d{1,2}):00\b/g, "$1");
+    return normalizeEs(s)
+      .replace(/\d+/g, (d) => numToEs(Number(d)))
+      .replace(/\b(un|una)\b/g, "uno");
+  }
+
+  /* 목표 단어를 순서대로 얼마나 말했는지 비교 (긴 단어는 한 글자 오인식까지 허용) */
+  function scoreShadow(spoken, target) {
+    const words = target.split(/\s+/).filter((w) => normalizeEs(w) || w.includes("€"));
+    const tok = words.flatMap((w, i) => spokenForm(w).split(" ").filter(Boolean).map((t) => ({ t, i })));
+    let heard = spokenForm(spoken, /\d:\d\d/.test(target));
+    const goal = tok.map((x) => x.t).join(" ");
+    [["y media", "treinta"], ["y cuarto", "quince"]].forEach(([say, num]) => {
+      if (goal.includes(say)) heard = heard.replace(new RegExp(`\\b${num}\\b`, "g"), say);
+      else heard = heard.replace(new RegExp(`\\b${say}\\b`, "g"), num);
+    });
+    const h = heard.split(" ").filter(Boolean);
+    const same = (x, y) => x === y || (x.length >= 5 && y.length >= 5 && levenshtein(x, y) <= 1);
+    const n = tok.length, m = h.length;
+    const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) dp[i][j] = same(tok[i].t, h[j]) ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+    const hit = new Array(n).fill(false);
+    for (let i = 0, j = 0; i < n && j < m;) {
+      if (same(tok[i].t, h[j])) { hit[i] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+    const ratio = n ? hit.filter(Boolean).length / n : 0;
+    return {
+      pct: Math.round(ratio * 100),
+      exact: isExactTargetMatch(h.join(" "), { answerEs: goal }),
+      // 75% 이상 + 문장 끝(마지막 두 단어 중 하나)까지 말해야 통과
+      pass: ratio >= 0.75 && (hit[n - 1] || hit[n - 2] === true),
+      words: words.map((w, i) => ({ w, ok: tok.every((x, k) => x.i !== i || hit[k]) }))
+    };
+  }
+
+  /* 따라 말하기 판정: 말하는 중에는 문장 전체가 맞을 때만, 끝난 뒤에는 점수로. 틀려도 하트 차감·오답 저장 없음 */
   function onShadowTranscript(text, isFinal) {
     const seg = currentSeg();
     if (!seg || sh.passed) return;
-    const item = { answerEs: seg.es };
-    $("shSpoken").classList.remove("hidden");
-    $("shSpokenText").textContent = text;
-    $("shSpokenText").classList.remove("placeholder");
+    const r = scoreShadow(text, seg.es);
 
-    const pass = isExactTargetMatch(text, item) || (isFinal && isLocalMatch(text, item));
-    if (pass) {
+    if (r.exact || (isFinal && r.pass)) {
       stopVoice(false);
       const first = !seg.done;
       seg.done = true;
+      seg.best = Math.max(seg.best || 0, r.exact ? 100 : r.pct);
       if (first) addXp(10); else saveState();
       renderShadow();
       sh.passed = true;
-      $("shSpoken").classList.remove("hidden");
-      $("shFeedback").textContent = first ? "🎉 끝까지 잘 따라 했어요! +10 XP" : "🎉 끝까지 잘 따라 했어요!";
+      showVerdict("ok", `✅ 통과! ${r.exact ? 100 : r.pct}%${first ? " · +10 XP" : ""}`, text);
       return;
     }
-    $("shFeedback").textContent = "";
-    if (isFinal) {
-      const spoken = normalizeEs(text).split(" ");
-      $("shSegEs").innerHTML = seg.es.split(/\s+/).map((w) => {
-        const at = spoken.indexOf(normalizeEs(w));
-        if (at !== -1) spoken.splice(at, 1);
-        return `<span class="${at !== -1 || !normalizeEs(w) ? "hit" : "miss"}">${escapeHtml(w)}</span>`;
-      }).join(" ");
-      sh.hidden = false;
-      renderHide();
-      $("shFeedback").textContent = "빨간 단어를 다시 듣고 한 번 더 말해 보세요.";
-    }
+    if (!isFinal) { showVerdict("", "", text); return; }
+
+    seg.best = Math.max(seg.best || 0, r.pct);
+    saveState();
+    sh.hidden = false;
+    renderShadow();
+    $("shSegEs").innerHTML = r.words.map((x) => `<span class="${x.ok ? "hit" : "miss"}">${escapeHtml(x.w)}</span>`).join(" ");
+    showVerdict("bad", r.pct >= 75 ? `🔁 ${r.pct}% · 문장 끝까지 말하면 통과예요` : `🔁 ${r.pct}% · 75%부터 통과예요`, text);
   }
 
   /* ----- 구간 만들기 ----- */
@@ -1897,10 +1972,12 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
     });
     $("shHideBtn").addEventListener("click", () => { sh.hidden = !sh.hidden; renderHide(); });
     document.querySelectorAll("[data-adj]").forEach((b) => b.addEventListener("click", () => {
+      if (finishIfListening()) return;
       const [field, d] = b.dataset.adj.split(":");
       adjustSeg(field, Number(d));
     }));
     $("shPlayBtn").addEventListener("click", () => {
+      if (finishIfListening()) return;
       if (sh.playing) stopSegment(true);
       else if (currentSeg()) playSegment(currentSeg(), sh.loops);
     });
@@ -1908,7 +1985,7 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
       if (!voice.active) stopSegment(true);
       startVoice("shadow");
     });
-    $("shNextBtn").addEventListener("click", () => selectSeg((sh.idx + 1) % segsOf(sh.video).length, true));
+    $("shNextBtn").addEventListener("click", () => { if (!finishIfListening()) selectSeg((sh.idx + 1) % segsOf(sh.video).length, true); });
     $("shMarkStart").addEventListener("click", () => markNow("markStart"));
     $("shMarkEnd").addEventListener("click", () => markNow("markEnd"));
     $("shPreviewBtn").addEventListener("click", () => { const r = markedRange(); if (r) playSegment(r, 1); });
