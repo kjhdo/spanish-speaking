@@ -1562,6 +1562,50 @@ window.HABLA_DATA = {
       "summary": "천천히 또박또박 들려주는 식당 주문 실전 표현 모음. Day 3~4 식당 레슨 전에 듣기 좋습니다.",
       "levels": [
         "a1"
+      ],
+      "segments": [
+        {
+          "start": 97,
+          "end": 104,
+          "es": "Por supuesto. Aquí tiene.",
+          "ko": "물론이죠. 여기 있습니다."
+        },
+        {
+          "start": 104,
+          "end": 108,
+          "es": "¿Qué recomienda?",
+          "ko": "뭘 추천하세요?"
+        },
+        {
+          "start": 116,
+          "end": 126,
+          "es": "Me gustaría la sopa para empezar. Y de plato principal.",
+          "ko": "시작으로 수프 주세요. 그리고 메인 요리로는…"
+        },
+        {
+          "start": 126,
+          "end": 135,
+          "es": "El pollo a la parrilla, por favor, con arroz en lugar de papas fritas.",
+          "ko": "그릴 치킨 주세요, 감자튀김 대신 밥으로요."
+        },
+        {
+          "start": 135,
+          "end": 142,
+          "es": "Por supuesto. ¿Quiere algo de beber?",
+          "ko": "물론이죠. 마실 것 드릴까요?"
+        },
+        {
+          "start": 142,
+          "end": 152,
+          "es": "Solo agua, por favor. Natural o con gas.",
+          "ko": "물만 주세요. (점원) 일반 물, 탄산수 중에요?"
+        },
+        {
+          "start": 152,
+          "end": 160,
+          "es": "Agua natural, por favor. Excelente.",
+          "ko": "일반 물로 주세요. (점원) 좋습니다."
+        }
       ]
     },
     {
@@ -1605,6 +1649,38 @@ window.HABLA_DATA = {
       "levels": [
         "a2",
         "b1"
+      ],
+      "segments": [
+        {
+          "start": 23,
+          "end": 28,
+          "es": "Tenemos un tren a las 10 y otro a las 11:30.",
+          "ko": "10시 기차랑 11시 30분 기차가 있어요."
+        },
+        {
+          "start": 28,
+          "end": 32,
+          "es": "Prefiero el de las 10. ¿Es posible comprar ida y vuelta?",
+          "ko": "10시 걸로 할게요. 왕복으로 살 수 있나요?"
+        },
+        {
+          "start": 41,
+          "end": 44,
+          "es": "El de las 5 está bien. ¿Cuánto cuesta todo?",
+          "ko": "5시 걸로 좋아요. 전부 얼마예요?"
+        },
+        {
+          "start": 44,
+          "end": 50,
+          "es": "Son 45 € en total. ¿Va a pagar en efectivo o con tarjeta?",
+          "ko": "총 45유로입니다. 현금으로 하시겠어요, 카드로 하시겠어요?"
+        },
+        {
+          "start": 65,
+          "end": 67,
+          "es": "Buen viaje.",
+          "ko": "좋은 여행 되세요."
+        }
       ]
     },
     {
@@ -1619,6 +1695,32 @@ window.HABLA_DATA = {
       "levels": [
         "a2",
         "b1"
+      ],
+      "segments": [
+        {
+          "start": 48,
+          "end": 58,
+          "es": "Hola, bienvenido al restaurante \"Fajitas\", aquí le dejo el menú.",
+          "ko": "안녕하세요, '파히타스' 식당에 오신 걸 환영해요. 메뉴판 여기 있습니다."
+        },
+        {
+          "start": 97,
+          "end": 107,
+          "es": "Estoy muy bien, cuéntame, ¿qué planes tienes para este fin de semana?",
+          "ko": "난 아주 잘 지내. 말해 봐, 이번 주말에 무슨 계획 있어?"
+        },
+        {
+          "start": 107,
+          "end": 117,
+          "es": "Sí, iré al cine con Sandra, el domingo. ¿Quieres venir? A las cinco y media.",
+          "ko": "응, 일요일에 산드라랑 영화 보러 가. 같이 갈래? 5시 반에."
+        },
+        {
+          "start": 138,
+          "end": 153,
+          "es": "Hola. No te había visto antes por aquí. ¿Cómo te llamas? ¿De dónde eres?",
+          "ko": "안녕. 여기서 처음 보네. 이름이 뭐야? 어디서 왔어?"
+        }
       ]
     },
     {
@@ -1633,6 +1735,44 @@ window.HABLA_DATA = {
       "levels": [
         "a1",
         "a2"
+      ],
+      "segments": [
+        {
+          "start": 16,
+          "end": 22,
+          "es": "Es muy temprano. Necesito despertar a las 7 de la mañana.",
+          "ko": "아주 일러요. 아침 7시에 일어나야 해요."
+        },
+        {
+          "start": 22,
+          "end": 27,
+          "es": "A las 7. Bueno, eso es temprano. ¿Y cuál es el problema?",
+          "ko": "7시. 음, 이르네. 그럼 문제가 뭐야?"
+        },
+        {
+          "start": 34,
+          "end": 40,
+          "es": "Ah, la alarma. No te preocupes, Diego. Es fácil. Yo te ayudo.",
+          "ko": "아, 알람. 걱정 마, 디에고. 쉬워. 내가 도와줄게."
+        },
+        {
+          "start": 52,
+          "end": 56,
+          "es": "Sí, aquí está. Tengo mi teléfono en mi mano.",
+          "ko": "응, 여기 있어. 휴대폰 손에 들고 있어."
+        },
+        {
+          "start": 172,
+          "end": 177,
+          "es": "Muy bien. Felicidades. Tienes tu alarma para mañana.",
+          "ko": "잘했어. 축하해. 내일 알람 맞춰졌어."
+        },
+        {
+          "start": 177,
+          "end": 183,
+          "es": "Gracias, María. Ahora el teléfono va a sonar a las 7 de la mañana.",
+          "ko": "고마워, 마리아. 이제 휴대폰이 아침 7시에 울릴 거야."
+        }
       ]
     },
     {
@@ -1646,6 +1786,137 @@ window.HABLA_DATA = {
       "summary": "시간대별 인사와 격식/비격식 인사법을 영어로 친절하게 정리해 주는 3분 워밍업 영상입니다.",
       "levels": [
         "a1"
+      ]
+    },
+    {
+      "id": "vid-directions-museo",
+      "videoId": "we3NYkz8CMs",
+      "title": "박물관 가는 길 묻기 (느린 속도 & 보통 속도)",
+      "channel": "Lingua Stories",
+      "langTag": "느림+보통 ES",
+      "duration": "1:31",
+      "level": "입문·초급",
+      "summary": "'어떻게 가요?'부터 직진·좌회전·근처 버스 정류장까지, 같은 대화를 천천히 한 번, 보통 속도로 한 번 들려줍니다. 길 묻기 레슨과 짝지어 쓰기 좋아요.",
+      "levels": [
+        "a1",
+        "a2"
+      ],
+      "segments": [
+        {
+          "start": 14,
+          "end": 18,
+          "es": "Disculpe, ¿cómo puedo llegar al museo de arte moderno?",
+          "ko": "실례합니다, 현대 미술관에 어떻게 가나요?"
+        },
+        {
+          "start": 18,
+          "end": 23,
+          "es": "Es fácil. Camine todo recto hasta la plaza. Hasta la plaza principal.",
+          "ko": "쉬워요. 광장까지 쭉 직진하세요. 중앙 광장까지요."
+        },
+        {
+          "start": 23,
+          "end": 30,
+          "es": "Sí, allí. Luego gira a la izquierda y verá al museo frente a usted. ¿Está lejos?",
+          "ko": "네, 거기요. 그다음 왼쪽으로 돌면 바로 앞에 박물관이 보여요. 멀어요?"
+        },
+        {
+          "start": 30,
+          "end": 32,
+          "es": "No, son solo 10 minutos andando.",
+          "ko": "아니요, 걸어서 10분밖에 안 걸려요."
+        },
+        {
+          "start": 32,
+          "end": 41,
+          "es": "Perfecto, gracias. ¿Hay una parada de autobús cerca? Sí, justo detrás de esa cafetería.",
+          "ko": "좋아요, 고마워요. 근처에 버스 정류장 있어요? 네, 저 카페 바로 뒤에요."
+        },
+        {
+          "start": 41,
+          "end": 46,
+          "es": "Muchas gracias. De nada. Disfrute su visita.",
+          "ko": "정말 고마워요. 천만에요. 즐거운 관람 되세요."
+        }
+      ]
+    },
+    {
+      "id": "vid-pharmacy-spain",
+      "videoId": "WLYBkPu-Se4",
+      "title": "스페인 약국에서 감기 증상 말하기",
+      "channel": "Lingua Stories",
+      "langTag": "보통 속도 ES",
+      "duration": "1:51",
+      "level": "초중급",
+      "summary": "코 막힘·목 통증·두통 같은 증상을 설명하고, 약 추천과 계산까지 이어지는 약국 실전 대화입니다. 약국 레슨 전후에 듣기 좋아요.",
+      "levels": [
+        "a2",
+        "b1"
+      ],
+      "segments": [
+        {
+          "start": 0,
+          "end": 4,
+          "es": "Buenos días. Buenos días. ¿En qué puedo ayudarla?",
+          "ko": "안녕하세요. 안녕하세요. 무엇을 도와드릴까요?"
+        },
+        {
+          "start": 17,
+          "end": 22,
+          "es": "Tengo la nariz tapada, me duele un poco la garganta y también me duele la cabeza.",
+          "ko": "코가 막히고, 목이 좀 아프고, 머리도 아파요."
+        },
+        {
+          "start": 22,
+          "end": 25,
+          "es": "Entiendo. ¿Desde cuándo tiene estos síntomas?",
+          "ko": "알겠습니다. 언제부터 이런 증상이 있었어요?"
+        },
+        {
+          "start": 83,
+          "end": 86,
+          "es": "Muy bien. Recuerde beber mucha agua y descansar.",
+          "ko": "좋아요. 물 많이 드시고 푹 쉬세요."
+        },
+        {
+          "start": 109,
+          "end": 111,
+          "es": "Muchas gracias. Hasta luego.",
+          "ko": "정말 고마워요. 안녕히 계세요."
+        }
+      ]
+    },
+    {
+      "id": "vid-hotel-nati",
+      "videoId": "lJIhsADxO84",
+      "title": "호텔 체크인부터 체크아웃까지 실전 대화",
+      "channel": "Learn Spanish with Nati",
+      "langTag": "보통 속도 ES",
+      "duration": "4:46",
+      "level": "중급",
+      "summary": "체크인, 시설 문의, 투어 예약, 고장 신고, 체크아웃까지 호텔에서 쓰는 표현을 한 번에 들을 수 있어요. 호텔 레슨(Day 9~10)과 짝지어 쓰기 좋아요.",
+      "levels": [
+        "b1"
+      ],
+      "segments": [
+        {
+          "start": 50,
+          "end": 55,
+          "es": "Muy bien. ¿El hotel tiene gimnasio? Sí, el gimnasio está en la segunda planta.",
+          "ko": "좋아요. 호텔에 헬스장 있어요? 네, 헬스장은 3층(스페인식 2층)에 있어요."
+        },
+        {
+          "start": 126,
+          "end": 131,
+          "es": "Hola, buenos días. Buenos días, señor Ramírez. ¿Cómo está? Muy bien, gracias.",
+          "ko": "안녕하세요. 안녕하세요, 라미레스 씨. 잘 지내세요? 아주 잘 지내요, 고마워요."
+        },
+        {
+          "start": 131,
+          "end": 135,
+          "es": "Quería preguntarle si el hotel organiza excursiones por la ciudad. Sí, claro.",
+          "ko": "호텔에서 시내 투어를 운영하는지 여쭤보고 싶었어요. 네, 물론이죠."
+        }
       ]
     }
   ],

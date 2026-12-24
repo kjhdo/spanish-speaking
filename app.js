@@ -45,6 +45,7 @@
       wrongNotes: [],
       watchedVideos: legacy.watchedVideos || {},
       shadowSegs: {},         // { videoId: [{ id, start, end, es, ko, done }] }
+      shadowSeen: {},         // { videoId: [이미 넣어 준 기본 구간 id] } — 삭제한 기본 구간이 되살아나지 않게
       customVideos: []        // [{ id, videoId, title }]
     },
     safeJson(localStorage.getItem(STORE_KEY), {})
@@ -1386,13 +1387,24 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     playing: null, poll: null, passed: false, markStart: null, markEnd: null, lines: []
   };
 
-  function allVideos() { return [...(DATA.videos || []), ...state.customVideos]; }
+  function allVideos() { 
+    const base = DATA.videos || [];
+    return [...base, ...state.customVideos.filter((c) => !base.some((v) => v.videoId === c.videoId))];
+  }
 
+  // 저장된 구간에 data.js의 새 기본 구간만 합친다 (직접 만든 구간·삭제 기록·완료 표시는 유지)
   function segsOf(v) {
-    if (!state.shadowSegs[v.videoId]) {
-      state.shadowSegs[v.videoId] = (v.segments || []).map((s, i) => ({ id: "b" + i, start: s.start, end: s.end, es: s.es, ko: s.ko || "" }));
-    }
-    return state.shadowSegs[v.videoId];
+    const segs = state.shadowSegs[v.videoId] || (state.shadowSegs[v.videoId] = []);
+    const seen = state.shadowSeen[v.videoId] || (state.shadowSeen[v.videoId] = []);
+    (v.segments || []).forEach((s) => {
+      const id = "b" + s.start;
+      if (seen.includes(id)) return;
+      seen.push(id);
+      const dup = segs.some((x) => normalizeEs(x.es) === normalizeEs(s.es) && Math.abs(x.start - s.start) < 1.5);
+      if (!dup) segs.push({ id, start: s.start, end: s.end, es: s.es, ko: s.ko || "" });
+      segs.sort((x, y) => x.start - y.start);
+    });
+    return segs;
   }
 
   function fmtTime(t, tenth) {
@@ -1481,7 +1493,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("shCandidates").innerHTML = "";
     $("shTitle").textContent = v.title;
     $("shYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
-    $("shRemoveVideoBtn").classList.toggle("hidden", !state.customVideos.some((c) => c.videoId === v.videoId));
+    $("shRemoveVideoBtn").classList.toggle("hidden", !v.id.startsWith("my-"));
     setMsg("shMakeMsg", "");
     setMsg("shPlayerMsg", "영상 불러오는 중…");
     renderMarks();
@@ -1906,6 +1918,7 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
       const id = sh.video.videoId;
       state.customVideos = state.customVideos.filter((c) => c.videoId !== id);
       delete state.shadowSegs[id];
+      delete state.shadowSeen[id];
       saveState();
       showView("homeView");
       showTab("shadow");
