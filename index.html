@@ -9,10 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="HablaLab">
-<link rel="manifest" href="manifest.json?v=15">
+<link rel="manifest" href="manifest.json?v=16">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=15">
+<link rel="stylesheet" href="styles.css?v=16">
 </head>
 <body>
 
@@ -30,6 +30,7 @@
       <button id="openSettingsBtn" class="icon-btn" aria-label="설정">⚙️</button>
     </header>
 
+    <div id="tabToday" class="tab-panel">
     <!-- 내 수준 선택 (1탭 즉시 변경) -->
     <div class="level-bar" id="levelBar" role="group" aria-label="난이도 선택">
       <button class="level-chip on" data-level="a1" type="button">🌱 입문 A1</button>
@@ -79,37 +80,145 @@
       </div>
     </article>
 
-    <!-- 14일 코스 로드맵 -->
-    <section class="section-block">
-      <div class="sec-head">
-        <h3>📍 14일 연결 코스 (완료 시 다음 Day 자동 열림)</h3>
-      </div>
-      <div id="roadmapStrip" class="roadmap-strip"></div>
-    </section>
-
-    <!-- 빠른 메뉴 (오답 노트 / 자유 대화 / 오늘의 영상) -->
-    <div class="quick-row">
-      <button id="quickReviewBtn" class="quick-btn">
-        <span>📝 오답 복습</span>
-        <b id="quickReviewCount">0문장</b>
-      </button>
-      <button id="quickFreeBtn" class="quick-btn">
-        <span>🤖 자유 대화</span>
-        <b>5턴</b>
-      </button>
-      <button id="todayVideoBanner" class="quick-btn">
-        <span>📺 오늘 영상</span>
-        <b id="todayVideoMeta">3분</b>
-      </button>
+    <!-- 오늘 레슨과 이어지는 바로가기 -->
+    <button id="todayShadowBtn" class="link-card" type="button">
+      <span class="link-ico">🎬</span>
+      <span class="link-body"><small>오늘 영상으로 쉐도잉</small><strong id="todayShadowTitle"></strong></span>
+      <span class="link-go">→</span>
+    </button>
     </div>
 
-    <!-- 초보자 스페인어 유튜브 영상 -->
-    <section class="section-block">
-      <div class="sec-head">
-        <h3>📺 초보자 스페인어 학습 영상 (8편)</h3>
+    <!-- 코스 탭: 14일 로드맵 -->
+    <div id="tabCourse" class="tab-panel hidden">
+      <div class="tab-title">
+        <h2>14일 연결 코스</h2>
+        <p id="courseProgressText"></p>
       </div>
+      <div class="progress-track"><div id="courseBar" class="progress-fill" style="width:0%"></div></div>
+      <div id="roadmapList" class="roadmap-list"></div>
+    </div>
+
+    <!-- 쉐도잉 탭: 영상 목록 -->
+    <div id="tabShadow" class="tab-panel hidden">
+      <div class="tab-title">
+        <h2>유튜브 쉐도잉</h2>
+        <p>영상을 듣고, 쓸 만한 표현을 구간으로 저장해 반복해서 따라 말하세요.</p>
+      </div>
+      <div class="add-video-row">
+        <input id="addVideoInput" class="line-input" type="url" placeholder="내 유튜브 링크 추가" autocomplete="off" aria-label="유튜브 링크">
+        <button id="addVideoBtn" class="ghost-btn compact" type="button">추가</button>
+      </div>
+      <p id="addVideoMsg" class="form-msg hidden" role="status"></p>
       <div id="videoList" class="video-list"></div>
-    </section>
+    </div>
+
+    <!-- 연습 탭: 오답 · 자유 대화 · 배운 문장 -->
+    <div id="tabPractice" class="tab-panel hidden">
+      <div class="tab-title"><h2>연습</h2></div>
+      <div class="quick-row two">
+        <button id="quickReviewBtn" class="quick-btn" type="button">
+          <span>📝 오답 복습</span>
+          <b id="quickReviewCount">0문장</b>
+        </button>
+        <button id="quickFreeBtn" class="quick-btn" type="button">
+          <span>🤖 자유 대화</span>
+          <b>5턴</b>
+        </button>
+      </div>
+      <div class="sec-head"><h3>배운 문장 (누르면 발음 듣기)</h3></div>
+      <div id="learnedList" class="recap-list"></div>
+    </div>
+
+    <nav class="tab-bar" aria-label="주요 메뉴">
+      <button class="tab-btn on" data-tab="today" type="button"><span>☀️</span>오늘</button>
+      <button class="tab-btn" data-tab="course" type="button"><span>📍</span>코스</button>
+      <button class="tab-btn" data-tab="shadow" type="button"><span>🎬</span>쉐도잉</button>
+      <button class="tab-btn" data-tab="practice" type="button"><span>💬</span>연습</button>
+    </nav>
+  </section>
+
+  <!-- ============ 유튜브 쉐도잉 화면 ============ -->
+  <section id="shadowView" class="view play-view hidden">
+    <header class="play-head">
+      <button id="shBackBtn" class="icon-btn small" aria-label="쉐도잉 목록으로">✕</button>
+      <div class="play-prog-wrap">
+        <div class="play-prog-meta"><strong id="shTitle"></strong><span id="shCount"></span></div>
+        <div class="progress-track thin"><div id="shBar" class="progress-fill" style="width:0%"></div></div>
+      </div>
+      <button id="shRateBtn" class="mini-chip" type="button" aria-label="영상 재생 속도">1x</button>
+    </header>
+    <div class="sh-video"><div class="video-frame-wrap"><div id="shPlayerHost"></div></div></div>
+    <div class="sh-switch" role="group" aria-label="쉐도잉 단계">
+      <button class="mode-pill on" data-shtab="practice" type="button">🎙️ 따라 말하기</button>
+      <button class="mode-pill" data-shtab="make" type="button">✂️ 구간 만들기</button>
+    </div>
+
+    <div class="stage-scroll">
+      <p id="shPlayerMsg" class="form-msg hidden" role="status"></p>
+
+      <div id="shPractice" class="sh-panel">
+        <div id="shEmpty" class="sh-empty">
+          <strong>아직 저장한 구간이 없어요</strong>
+          <p>영상을 들으면서 마음에 드는 문장의 시작과 끝을 찍거나, 유튜브 스크립트를 붙여넣어 구간을 만드세요.</p>
+          <button id="shGoMakeBtn" class="primary-btn" type="button">✂️ 구간 만들기</button>
+        </div>
+        <div id="shCard" class="prompt-card hidden">
+          <div class="bubble-meta"><span id="shSegTime"></span><button id="shHideBtn" class="mini-chip" type="button">👁 문장 가리기</button></div>
+          <p id="shSegEs" class="model-es"></p>
+          <p id="shSegKo" class="model-usage"></p>
+          <div class="sh-adjust">
+            <span>시작</span><button class="mini-chip" data-adj="start:-0.2" type="button">−0.2</button><button class="mini-chip" data-adj="start:0.2" type="button">+0.2</button>
+            <span>끝</span><button class="mini-chip" data-adj="end:-0.2" type="button">−0.2</button><button class="mini-chip" data-adj="end:0.2" type="button">+0.2</button>
+            <button id="shLoopBtn" class="mini-chip" type="button">🔁 1회</button>
+          </div>
+        </div>
+        <div id="shSpoken" class="speak-bubble hidden"><p id="shSpokenText" class="speak-text placeholder"></p><p id="shFeedback" class="model-usage"></p></div>
+        <div id="shSegList" class="sh-seg-list"></div>
+      </div>
+
+      <div id="shMake" class="sh-panel hidden">
+        <p id="shMakeMsg" class="form-msg hidden" role="status"></p>
+        <div class="sh-box">
+          <h3>들으면서 직접 찍기</h3>
+          <div class="sh-mark-row">
+            <button id="shMarkStart" class="ghost-btn" type="button">여기서 시작<b id="shMarkStartT">–</b></button>
+            <button id="shMarkEnd" class="ghost-btn" type="button">여기서 끝<b id="shMarkEndT">–</b></button>
+          </div>
+          <input id="shNewEs" class="line-input" type="text" lang="es" placeholder="들린 스페인어 문장" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="스페인어 문장">
+          <input id="shNewKo" class="line-input" type="text" placeholder="한국어 뜻 (선택)" autocomplete="off" aria-label="한국어 뜻">
+          <div class="setting-actions">
+            <button id="shPreviewBtn" class="ghost-btn compact" type="button">▶ 구간 확인</button>
+            <button id="shSaveBtn" class="primary-btn" type="button">구간 저장</button>
+          </div>
+        </div>
+        <div class="sh-box">
+          <h3>유튜브 스크립트로 만들기</h3>
+          <p class="sh-help">PC 유튜브에서 영상 설명의 <b>스크립트 표시</b>를 눌러 전체를 복사해 붙여넣으세요. SRT·VTT 자막도 됩니다. 구간 시각은 자막에 적힌 시각을 그대로 씁니다.</p>
+          <textarea id="shScript" class="answer-input" rows="4" placeholder="0:05&#10;Hola, buenos días" aria-label="유튜브 스크립트"></textarea>
+          <div class="setting-actions">
+            <button id="shParseBtn" class="ghost-btn compact" type="button">문장 불러오기</button>
+            <button id="shAiPickBtn" class="primary-btn" type="button">✨ AI로 유용한 표현 뽑기</button>
+          </div>
+          <div id="shCandidates" class="sh-seg-list"></div>
+        </div>
+        <div class="setting-actions">
+          <a id="shYtLink" class="ghost-btn compact" target="_blank" rel="noopener">YouTube 열기</a>
+          <button id="shWatchedBtn" class="ghost-btn compact" type="button"></button>
+          <button id="shRemoveVideoBtn" class="ghost-btn compact hidden" type="button">영상 삭제</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="shDock" class="bottom-dock hidden">
+      <div class="dock-row">
+        <button id="shPlayBtn" class="dock-side-btn" type="button">▶️<span>구간 듣기</span></button>
+        <button id="shMicBtn" class="dock-mic-btn" type="button">
+          <span class="mic-main-ico">🎙️</span><span class="mic-main-txt" id="shMicLabel">따라 말하기</span>
+          <span class="mic-timer hidden" id="shMicTimer">5.0s</span>
+        </button>
+        <button id="shNextBtn" class="dock-check-btn" type="button">다음</button>
+      </div>
+    </div>
   </section>
 
   <!-- ============ 레슨 진행 화면 (원스크린 1-플로우) ============ -->
@@ -309,6 +418,7 @@
         <div><b id="sumLearned">4</b><span>누적 문장</span></div>
       </div>
       <div id="learnedRecapList" class="recap-list"></div>
+      <button id="summaryShadowBtn" class="ghost-btn hidden" type="button">🎬 오늘 영상으로 쉐도잉</button>
       <button id="summaryNextBtn" class="primary-btn">다음 Day 바로 하기 →</button>
       <button id="summaryHomeBtn" class="ghost-btn">홈으로 돌아가기</button>
     </div>
@@ -319,7 +429,7 @@
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
   <div class="modal-card">
     <div class="modal-head">
-      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v15</small></h3>
+      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v16</small></h3>
       <button id="closeSettingsBtn" class="icon-btn small" aria-label="닫기">✕</button>
     </div>
 
@@ -358,29 +468,7 @@
   </div>
 </div>
 
-<!-- ============ 유튜브 영상 플레이어 모달 ============ -->
-<div id="videoModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="스페인어 학습 영상">
-  <div class="modal-card video-modal-card">
-    <div class="modal-head">
-      <div class="vm-head-text">
-        <span id="vmTag" class="pill-tag">EN 설명</span>
-        <h3 id="vmTitle">영상 제목</h3>
-      </div>
-      <button id="closeVideoBtn" class="icon-btn small" aria-label="닫기">✕</button>
-    </div>
-    <div class="video-frame-wrap">
-      <iframe id="vmIframe" title="스페인어 학습 영상" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-    </div>
-    <p id="vmChannel" class="vm-channel"></p>
-    <p id="vmSummary" class="vm-summary"></p>
-    <div class="setting-actions">
-      <a id="vmYtLink" class="ghost-btn compact" href="#" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">YouTube 열기</a>
-      <button id="vmCompleteBtn" class="primary-btn" type="button">✅ 시청 완료 (+15 XP)</button>
-    </div>
-  </div>
-</div>
-
-<script src="data.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="data.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

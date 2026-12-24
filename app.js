@@ -43,7 +43,9 @@
       streak: legacy.streak || 0,
       lastStudyDate: legacy.lastStudyDate || "",
       wrongNotes: [],
-      watchedVideos: legacy.watchedVideos || {}
+      watchedVideos: legacy.watchedVideos || {},
+      shadowSegs: {},         // { videoId: [{ id, start, end, es, ko, done }] }
+      customVideos: []        // [{ id, videoId, title }]
     },
     safeJson(localStorage.getItem(STORE_KEY), {})
   );
@@ -293,7 +295,7 @@
     return models;
   }
 
-  async function callGemini(prompt, keyOverride, onProgress, timeoutMs = 8000) {
+  async function callGemini(prompt, keyOverride, onProgress, timeoutMs = 8000, maxTokens = 220) {
     const key = (keyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw new Error("API 키 미입력");
 
@@ -313,7 +315,7 @@
         // 가장 호환성 높은 표준 페이로드 (모델별 thinkingConfig 오류 원천 차단)
         const body = {
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 220 }
+          generationConfig: { temperature: 0.3, maxOutputTokens: maxTokens }
         };
         const res = await fetchWithTimeout(url, {
           method: "POST",
@@ -331,7 +333,7 @@
             settings.geminiModel = "";
             saveSettings();
             cachedModelList = null;
-            return await callGemini(prompt, key, onProgress, timeoutMs);
+            return await callGemini(prompt, key, onProgress, timeoutMs, maxTokens);
           }
           continue;
         }
@@ -428,6 +430,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       $("speakText").classList.add("placeholder");
       $("speakBubbleTools").classList.add("hidden");
     }
+    if (target === "shadow") showShadowListening();
     updateVoiceUi(true);
     spawnRecognition();
     startSilenceLoop();
@@ -443,6 +446,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       let instText = "";
 
       rec.onresult = (e) => {
+        if (voice.rec !== rec) return; // 중지 후 늦게 온 결과가 다음 문장에 들어가지 않게
         let f = "", inter = "";
         for (let i = 0; i < e.results.length; i++) {
           const r = e.results[i];
@@ -481,6 +485,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       const remain = Math.max(0, limit - (Date.now() - voice.lastSpeechAt));
       const sec = (remain / 1000).toFixed(1) + "s";
       if (voice.target === "turn") $("micTimer").textContent = sec;
+      else if (voice.target === "shadow") $("shMicTimer").textContent = sec;
       else $("ftMicTimer").textContent = sec;
       if (remain <= 0) { stopVoice(true); return; }
       voice.rafId = requestAnimationFrame(tick);
@@ -500,6 +505,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       const combined = (voice.committed + " " + voice.interim).replace(/\s+/g, " ").trim();
       if (combined) onVoiceTranscript(combined, true);
       else if (voice.target === "turn" && !$("answerInput").value.trim()) updateSpeakBubble("");
+      else if (voice.target === "shadow") $("shSpoken").classList.add("hidden");
     }
   }
 
@@ -508,6 +514,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       $("micBtn").classList.toggle("listening", on);
       $("micLabel").textContent = on ? "듣는 중…" : "말하기";
       $("micTimer").classList.toggle("hidden", !on);
+    } else if (voice.target === "shadow") {
+      $("shMicBtn").classList.toggle("listening", on);
+      $("shMicLabel").textContent = on ? "듣는 중…" : "따라 말하기";
+      $("shMicTimer").classList.toggle("hidden", !on);
     } else {
       $("ftMicBtn").classList.toggle("listening", on);
       $("ftMicTimer").classList.toggle("hidden", !on);
@@ -517,6 +527,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function onVoiceTranscript(text, isFinal) {
     if (!text) return;
     if (voice.target === "freetalk") { $("ftInput").value = text; return; }
+    if (voice.target === "shadow") { onShadowTranscript(text, isFinal); return; }
     const item = currentTurnItem();
     if (!item || session.answered) return;
 
@@ -1139,6 +1150,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     session.dayObj = targetDay;
     session.ftTurn = 1;
     session.ftHistory = [];
+    if (!fromDayLesson) session.earnedXp = 0;
 
     showView("playView");
     $("turnArea").classList.add("hidden");
@@ -1243,6 +1255,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("sumStars").textContent = isDay ? "+3" : "+1";
     $("sumLearned").textContent = totalLearned + "문장";
 
+    $("summaryShadowBtn").classList.toggle("hidden", !isDay);
     const recap = $("learnedRecapList");
     recap.innerHTML = "";
     if (isDay) {
@@ -1267,7 +1280,9 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function showView(id) {
     cancelAutoAdvance();
     stopVoice(false);
-    ["homeView", "playView", "summaryView"].forEach((v) => $(v).classList.toggle("hidden", v !== id));
+    if (id !== "shadowView") closeShadow();
+    if (id !== "playView") $("vsIframe").src = "";
+    ["homeView", "playView", "summaryView", "shadowView"].forEach((v) => $(v).classList.toggle("hidden", v !== id));
     if (id === "homeView") renderHome();
   }
 
@@ -1302,76 +1317,599 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("startDayBtn").textContent = canResume ? `▶️ Day ${curDay.day} 이어하기` : `🎙️ Day ${curDay.day} 시작하기`;
     $("restartDayBtn").classList.toggle("hidden", !canResume);
 
+    $("todayShadowTitle").textContent = curVid ? curVid.title : "";
+    $("todayShadowBtn").classList.toggle("hidden", !curVid);
+
     // 14일 로드맵
-    const strip = $("roadmapStrip");
-    strip.innerHTML = "";
+    const doneCount = DATA.days.filter((d) => state.completedDays[d.day]).length;
+    $("courseProgressText").textContent = `${DATA.days.length}일 중 ${doneCount}일 완료 · 완료하면 다음 Day로 이어집니다`;
+    $("courseBar").style.width = (doneCount / DATA.days.length) * 100 + "%";
+    const list = $("roadmapList");
+    list.innerHTML = "";
     DATA.days.forEach((d) => {
       const done = !!state.completedDays[d.day];
       const isCur = d.day === state.currentDay;
       const node = document.createElement("button");
       node.type = "button";
-      node.className = "day-node" + (done ? " done" : "") + (isCur ? " current" : "");
+      node.className = "day-row" + (done ? " done" : "") + (isCur ? " current" : "");
       node.innerHTML = `
-        <div class="day-node-top">
-          <span>DAY ${d.day}</span>
-          <span>${done ? "✅" : isCur ? "▶" : d.icon}</span>
-        </div>
-        <strong>${d.title}</strong>
-      `;
-      node.addEventListener("click", () => startDayLesson(d.day, 0));
-      strip.appendChild(node);
+        <span class="day-ico">${d.icon}</span>
+        <span class="link-body"><small>DAY ${d.day}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
+        <span class="link-go">${done ? "✅" : "→"}</span>`;
+      node.addEventListener("click", () => {
+        const idx = savedProgress && savedProgress.day === d.day ? savedProgress.idx || 0 : 0;
+        startDayLesson(d.day, idx);
+      });
+      list.appendChild(node);
     });
 
     $("quickReviewCount").textContent = `${state.wrongNotes.length}문장`;
+    renderLearnedList();
+    renderVideoList();
+  }
 
-    // 유튜브 8편
-    const videos = DATA.videos || [];
-    if (videos.length) {
-      const nextV = videos.find((v) => !state.watchedVideos[v.id]) || videos[0];
-      $("todayVideoMeta").textContent = nextV.duration;
-      $("todayVideoBanner").dataset.vidId = nextV.id;
+  function renderLearnedList() {
+    const box = $("learnedList");
+    box.innerHTML = "";
+    const learned = DATA.days.flatMap((d) => d.patterns).filter((p) => state.learnedPatterns[p.id]);
+    if (!learned.length) {
+      box.innerHTML = '<p class="sh-help">레슨에서 맞힌 문장이 여기에 모입니다.</p>';
+      return;
+    }
+    learned.forEach((p) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "recap-item";
+      row.innerHTML = `<b>${escapeHtml(esFor(p))}</b><span>${escapeHtml(p.ko)}</span>`;
+      row.addEventListener("click", () => speakEs(esFor(p)));
+      box.appendChild(row);
+    });
+  }
 
-      const vList = $("videoList");
-      vList.innerHTML = "";
-      videos.forEach((v) => {
-        const done = !!state.watchedVideos[v.id];
-        const card = document.createElement("button");
-        card.type = "button";
-        card.className = "video-card";
-        card.innerHTML = `
-          <img class="video-thumb" src="https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg" alt="${escapeHtml(v.title)}" loading="lazy">
-          <div class="video-info">
-            <strong>${escapeHtml(v.title)}</strong>
-            <div class="video-meta-row">
-              <span class="video-lang-tag">${escapeHtml(v.langTag)}</span>
-              <span>${escapeHtml(v.channel)} · ${escapeHtml(v.duration)}</span>
-              ${done ? '<span class="video-done">✅</span>' : ""}
-            </div>
+  function showTab(tab) {
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("hidden", p.id.toLowerCase() !== "tab" + tab));
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle("on", on);
+      if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    });
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------------- 유튜브 쉐도잉 ----------------
+     구간 시각은 ① 재생 중 사용자가 찍은 실제 위치 ② 붙여넣은 자막의 시각에서만 가져온다. 추정 시각을 데이터에 넣지 말 것.
+     검증된 구간이 생기면 data.js 영상에 segments: [{ start, end, es, ko }] 로 추가하면 기본 구간으로 표시된다. */
+  const RATES = [0.5, 0.75, 1];
+  const LOOPS = [1, 3, 5];
+  const sh = {
+    video: null, player: null, ready: false, openId: 0, idx: 0, rate: 1, loops: 1, hidden: false,
+    playing: null, poll: null, passed: false, markStart: null, markEnd: null, lines: []
+  };
+
+  function allVideos() { return [...(DATA.videos || []), ...state.customVideos]; }
+
+  function segsOf(v) {
+    if (!state.shadowSegs[v.videoId]) {
+      state.shadowSegs[v.videoId] = (v.segments || []).map((s, i) => ({ id: "b" + i, start: s.start, end: s.end, es: s.es, ko: s.ko || "" }));
+    }
+    return state.shadowSegs[v.videoId];
+  }
+
+  function fmtTime(t, tenth) {
+    const v = tenth ? Math.round(t * 10) / 10 : Math.floor(t);
+    const m = Math.floor(v / 60), s = v - m * 60;
+    return `${m}:${tenth ? s.toFixed(1).padStart(4, "0") : String(s).padStart(2, "0")}`;
+  }
+
+  function setMsg(id, text) {
+    $(id).textContent = text || "";
+    $(id).classList.toggle("hidden", !text);
+  }
+
+  function parseYtId(input) {
+    const s = String(input || "").trim();
+    if (/^[\w-]{11}$/.test(s)) return s;
+    const m = s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})(?![\w-])/);
+    return m ? m[1] : "";
+  }
+
+  function renderVideoList() {
+    const vList = $("videoList");
+    vList.innerHTML = "";
+    const fits = (v) => !v.levels || v.levels.includes(state.level);
+    const videos = allVideos();
+    [...videos.filter(fits), ...videos.filter((v) => !fits(v))].forEach((v) => {
+      const segs = segsOf(v);
+      const done = segs.filter((s) => s.done).length;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "video-card";
+      card.innerHTML = `
+        <img class="video-thumb" src="https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg" alt="" loading="lazy">
+        <div class="video-info">
+          <strong>${escapeHtml(v.title)}</strong>
+          <div class="video-meta-row">
+            <span class="video-lang-tag">${escapeHtml(v.langTag || "내 영상")}</span>
+            <span>${segs.length ? `구간 ${done}/${segs.length} 완료` : escapeHtml(v.duration || "구간 없음")}</span>
+            ${state.watchedVideos[v.id] ? '<span class="video-done">✅</span>' : ""}
           </div>
-        `;
-        card.addEventListener("click", () => openVideoModal(v));
-        vList.appendChild(card);
+        </div>`;
+      card.addEventListener("click", () => openShadow(v));
+      vList.appendChild(card);
+    });
+  }
+
+  function addCustomVideo() {
+    const id = parseYtId($("addVideoInput").value);
+    if (!id) { setMsg("addVideoMsg", "유튜브 영상 링크를 확인해 주세요. 예: https://youtu.be/…"); return; }
+    setMsg("addVideoMsg", "");
+    let v = allVideos().find((x) => x.videoId === id);
+    if (!v) {
+      v = { id: "my-" + id, videoId: id, title: "내 영상 " + id };
+      state.customVideos.unshift(v);
+      saveState();
+    }
+    $("addVideoInput").value = "";
+    openShadow(v);
+  }
+
+  let ytApiPromise = null;
+  function loadYtApi() {
+    if (window.YT && window.YT.Player) return Promise.resolve();
+    if (ytApiPromise) return ytApiPromise;
+    ytApiPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      const fail = () => { clearTimeout(t); ytApiPromise = null; s.remove(); reject(new Error("load")); };
+      const t = setTimeout(fail, 12000);
+      window.onYouTubeIframeAPIReady = () => { clearTimeout(t); resolve(); };
+      s.src = "https://www.youtube.com/iframe_api";
+      s.onerror = fail;
+      document.head.appendChild(s);
+    });
+    return ytApiPromise;
+  }
+
+  async function openShadow(v) {
+    if (!v) return;
+    showView("shadowView");
+    closeShadow();
+    const openId = ++sh.openId;
+    Object.assign(sh, { video: v, ready: false, idx: 0, passed: false, markStart: null, markEnd: null, lines: [] });
+    const firstTodo = segsOf(v).findIndex((s) => !s.done);
+    if (firstTodo > 0) sh.idx = firstTodo;
+    ["shNewEs", "shNewKo", "shScript"].forEach((id) => { $(id).value = ""; });
+    $("shCandidates").innerHTML = "";
+    $("shTitle").textContent = v.title;
+    $("shYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
+    $("shRemoveVideoBtn").classList.toggle("hidden", !state.customVideos.some((c) => c.videoId === v.videoId));
+    setMsg("shMakeMsg", "");
+    setMsg("shPlayerMsg", "영상 불러오는 중…");
+    renderMarks();
+    renderWatchedBtn();
+    showShadowTab("practice");
+
+    try { await loadYtApi(); } catch {
+      if (openId === sh.openId) setMsg("shPlayerMsg", "유튜브 플레이어를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 열어 주세요.");
+      return;
+    }
+    if (openId !== sh.openId) return;
+    const mount = document.createElement("div");
+    $("shPlayerHost").appendChild(mount);
+    sh.player = new window.YT.Player(mount, {
+      host: "https://www.youtube-nocookie.com",
+      videoId: v.videoId,
+      width: "100%", height: "100%",
+      playerVars: { rel: 0, playsinline: 1, cc_load_policy: 1, cc_lang_pref: "es" },
+      events: {
+        onReady: () => {
+          if (openId !== sh.openId) return;
+          sh.ready = true;
+          setMsg("shPlayerMsg", "");
+          sh.player.setPlaybackRate(sh.rate);
+          const data = sh.player.getVideoData ? sh.player.getVideoData() : null;
+          if (data && data.title && v.id.startsWith("my-") && v.title !== data.title) {
+            v.title = data.title;
+            $("shTitle").textContent = v.title;
+            saveState();
+          }
+        },
+        onError: (e) => {
+          if (openId !== sh.openId) return;
+          stopSegment(false);
+          sh.ready = false;
+          setMsg("shPlayerMsg", [101, 150, 153].includes(e.data)
+            ? "앱 안에서 재생할 수 없는 영상이에요. 다른 영상을 골라 주세요."
+            : `영상을 재생할 수 없어요 (오류 ${e.data}). 링크를 확인해 주세요.`);
+        }
+      }
+    });
+  }
+
+  function closeShadow() {
+    sh.openId += 1;
+    stopSegment(false);
+    if (sh.player) { try { sh.player.destroy(); } catch {} }
+    sh.player = null;
+    sh.ready = false;
+    $("shPlayerHost").innerHTML = "";
+  }
+
+  /* 구간 재생: 시작점으로 이동한 것을 확인한 뒤에만 끝점 판정 (seek 직후의 이전 시각 무시) */
+  function playSegment(seg, loops) {
+    if (!sh.ready) {
+      if ($("shPlayerMsg").classList.contains("hidden")) setMsg("shPlayerMsg", "영상이 아직 준비되지 않았어요. 잠시 후 다시 눌러 주세요.");
+      return;
+    }
+    stopVoice(false);
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    stopSegment(false);
+    const run = { seg, left: loops, entered: false, resumeAt: 0 };
+    sh.playing = run;
+    const start = () => {
+      run.entered = false;
+      sh.player.seekTo(seg.start, true);
+      sh.player.playVideo();
+    };
+    start();
+    renderPlayBtn();
+    sh.poll = setInterval(() => {
+      if (run.resumeAt) {
+        if (Date.now() >= run.resumeAt) { run.resumeAt = 0; start(); }
+        return;
+      }
+      const t = sh.player.getCurrentTime();
+      if (t >= seg.start - 0.5 && t < seg.end) run.entered = true;
+      else if (run.entered && t >= seg.end) {
+        sh.player.pauseVideo();
+        run.left -= 1;
+        if (run.left <= 0) stopSegment(false);
+        else run.resumeAt = Date.now() + 700;
+      }
+    }, 60);
+  }
+
+  function stopSegment(pause) {
+    clearInterval(sh.poll);
+    sh.poll = null;
+    sh.playing = null;
+    if (pause && sh.ready) sh.player.pauseVideo();
+    renderPlayBtn();
+  }
+
+  function renderPlayBtn() {
+    $("shPlayBtn").innerHTML = sh.playing ? "⏸️<span>멈춤</span>" : "▶️<span>구간 듣기</span>";
+  }
+
+  function showShadowTab(tab) {
+    stopVoice(false);
+    stopSegment(true);
+    document.querySelectorAll("[data-shtab]").forEach((b) => b.classList.toggle("on", b.dataset.shtab === tab));
+    $("shPractice").classList.toggle("hidden", tab !== "practice");
+    $("shMake").classList.toggle("hidden", tab !== "make");
+    document.querySelector("#shadowView .stage-scroll").scrollTop = 0;
+    renderShadow();
+    $("shDock").classList.toggle("hidden", tab !== "practice" || !segsOf(sh.video).length);
+  }
+
+  function currentSeg() { return sh.video ? segsOf(sh.video)[sh.idx] || null : null; }
+
+  function selectSeg(i, play) {
+    stopVoice(false);
+    stopSegment(true);
+    sh.idx = i;
+    renderShadow();
+    if (play) playSegment(currentSeg(), sh.loops);
+  }
+
+  function renderShadow() {
+    const segs = segsOf(sh.video);
+    if (sh.idx >= segs.length) sh.idx = Math.max(0, segs.length - 1);
+    const seg = segs[sh.idx];
+    const done = segs.filter((s) => s.done).length;
+    sh.passed = false;
+    $("shCount").textContent = segs.length ? `${done} / ${segs.length}` : "";
+    $("shBar").style.width = segs.length ? (done / segs.length) * 100 + "%" : "0%";
+    $("shEmpty").classList.toggle("hidden", !!seg);
+    $("shCard").classList.toggle("hidden", !seg);
+    $("shSpoken").classList.add("hidden");
+    if (seg) {
+      $("shSegEs").textContent = seg.es;
+      $("shSegKo").textContent = seg.ko || "";
+      renderSegTime();
+    }
+    renderHide();
+    $("shRateBtn").textContent = sh.rate + "x";
+    $("shLoopBtn").textContent = `🔁 ${sh.loops}회`;
+
+    const list = $("shSegList");
+    list.innerHTML = "";
+    segs.forEach((s, i) => {
+      const row = document.createElement("div");
+      row.className = "sh-seg" + (i === sh.idx ? " on" : "");
+      row.innerHTML = `<button class="sh-seg-main" type="button"><time>${fmtTime(s.start)}</time><span>${s.done ? "✅ " : ""}${escapeHtml(s.es)}<small>${escapeHtml(s.ko)}</small></span></button>
+        <button class="sh-seg-side" type="button" aria-label="구간 삭제">🗑</button>`;
+      row.children[0].addEventListener("click", () => selectSeg(i, true));
+      row.children[1].addEventListener("click", () => {
+        if (!confirm(`이 구간을 삭제할까요?\n${s.es}`)) return;
+        stopVoice(false);
+        stopSegment(true);
+        segs.splice(i, 1);
+        if (i < sh.idx) sh.idx -= 1;
+        saveState();
+        renderShadow();
+        $("shDock").classList.toggle("hidden", !segs.length);
       });
+      list.appendChild(row);
+    });
+  }
+
+  function renderSegTime() {
+    const s = currentSeg();
+    $("shSegTime").textContent = `${fmtTime(s.start, true)} – ${fmtTime(s.end, true)}`;
+  }
+
+  function renderHide() {
+    $("shSegEs").classList.toggle("masked", sh.hidden);
+    $("shHideBtn").textContent = sh.hidden ? "👁 문장 보기" : "👁 문장 가리기";
+  }
+
+  function adjustSeg(field, delta) {
+    const s = currentSeg();
+    if (!s) return;
+    const next = Math.round((s[field] + delta) * 10) / 10;
+    if (field === "start" ? next < 0 || next > s.end - 0.3 : next < s.start + 0.3) return;
+    s[field] = next;
+    saveState();
+    renderSegTime();
+    playSegment(s, 1);
+  }
+
+  function showShadowListening() {
+    sh.passed = false;
+    $("shSegEs").textContent = currentSeg().es;
+    $("shSpoken").classList.remove("hidden");
+    $("shSpokenText").textContent = "듣는 중… 천천히 따라 말하세요";
+    $("shSpokenText").classList.add("placeholder");
+    $("shFeedback").textContent = "";
+  }
+
+  /* 따라 말하기 판정: 레슨과 같은 기준(문장 끝까지), 틀려도 하트 차감·오답 저장 없음 */
+  function onShadowTranscript(text, isFinal) {
+    const seg = currentSeg();
+    if (!seg || sh.passed) return;
+    const item = { answerEs: seg.es };
+    $("shSpoken").classList.remove("hidden");
+    $("shSpokenText").textContent = text;
+    $("shSpokenText").classList.remove("placeholder");
+
+    const pass = isExactTargetMatch(text, item) || (isFinal && isLocalMatch(text, item));
+    if (pass) {
+      stopVoice(false);
+      const first = !seg.done;
+      seg.done = true;
+      if (first) addXp(10); else saveState();
+      renderShadow();
+      sh.passed = true;
+      $("shSpoken").classList.remove("hidden");
+      $("shFeedback").textContent = first ? "🎉 끝까지 잘 따라 했어요! +10 XP" : "🎉 끝까지 잘 따라 했어요!";
+      return;
+    }
+    $("shFeedback").textContent = "";
+    if (isFinal) {
+      const spoken = normalizeEs(text).split(" ");
+      $("shSegEs").innerHTML = seg.es.split(/\s+/).map((w) => {
+        const at = spoken.indexOf(normalizeEs(w));
+        if (at !== -1) spoken.splice(at, 1);
+        return `<span class="${at !== -1 || !normalizeEs(w) ? "hit" : "miss"}">${escapeHtml(w)}</span>`;
+      }).join(" ");
+      sh.hidden = false;
+      renderHide();
+      $("shFeedback").textContent = "빨간 단어를 다시 듣고 한 번 더 말해 보세요.";
     }
   }
 
-  let activeVideo = null;
-  function openVideoModal(v) {
-    activeVideo = v;
-    $("vmTag").textContent = `${v.langTag} · ${v.level}`;
-    $("vmTitle").textContent = v.title;
-    $("vmChannel").textContent = `${v.channel} · ${v.duration}`;
-    $("vmSummary").textContent = v.summary;
-    $("vmYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
-    $("vmIframe").src = `https://www.youtube-nocookie.com/embed/${v.videoId}?rel=0&cc_load_policy=1`;
-    $("vmCompleteBtn").textContent = state.watchedVideos[v.id] ? "✅ 시청 완료됨" : "✅ 시청 완료 (+15 XP)";
-    $("videoModal").classList.remove("hidden");
+  /* ----- 구간 만들기 ----- */
+  function renderMarks() {
+    $("shMarkStartT").textContent = sh.markStart == null ? "–" : fmtTime(sh.markStart, true);
+    $("shMarkEndT").textContent = sh.markEnd == null ? "–" : fmtTime(sh.markEnd, true);
   }
 
-  function closeVideoModal() {
-    $("vmIframe").src = "";
-    $("videoModal").classList.add("hidden");
-    activeVideo = null;
+  function markNow(which) {
+    if (!sh.ready) { setMsg("shMakeMsg", "먼저 영상을 재생해 주세요."); return; }
+    stopSegment(false);
+    sh[which] = Math.round(sh.player.getCurrentTime() * 10) / 10;
+    if (which === "markStart" && sh.markEnd != null && sh.markEnd <= sh.markStart) sh.markEnd = null;
+    if (which === "markEnd") sh.player.pauseVideo();
+    setMsg("shMakeMsg", "");
+    renderMarks();
+  }
+
+  function markedRange() {
+    if (sh.markStart == null || sh.markEnd == null || sh.markEnd - sh.markStart < 0.3) {
+      setMsg("shMakeMsg", "영상을 들으면서 ‘여기서 시작’과 ‘여기서 끝’을 차례로 눌러 주세요.");
+      return null;
+    }
+    return { start: sh.markStart, end: sh.markEnd };
+  }
+
+  function addSegment(seg) {
+    const segs = segsOf(sh.video);
+    if (segs.some((s) => normalizeEs(s.es) === normalizeEs(seg.es) && Math.abs(s.start - seg.start) < 0.5)) return false;
+    segs.push({ id: "u" + Date.now().toString(36) + segs.length, start: seg.start, end: seg.end, es: seg.es, ko: seg.ko || "" });
+    segs.sort((a, b) => a.start - b.start);
+    saveState();
+    return true;
+  }
+
+  function saveMarked() {
+    const r = markedRange();
+    if (!r) return;
+    const es = $("shNewEs").value.trim();
+    if (!normalizeEs(es)) { setMsg("shMakeMsg", "들린 스페인어 문장을 적어 주세요. 따라 말하기 판정에 씁니다."); return; }
+    const added = addSegment({ ...r, es, ko: $("shNewKo").value.trim() });
+    setMsg("shMakeMsg", added ? "저장했어요. 이어서 다음 구간을 찍거나 ‘따라 말하기’로 넘어가세요." : "이미 저장한 구간이에요.");
+    if (!added) return;
+    sh.markStart = sh.markEnd = null;
+    $("shNewEs").value = $("shNewKo").value = "";
+    renderMarks();
+    renderShadow();
+  }
+
+  function parseTranscript(raw) {
+    const toSec = (t) => t.replace(",", ".").split(":").reduce((a, b) => a * 60 + Number(b), 0);
+    const clean = (t) => t.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+    const out = [];
+    let cur = null;
+    const rows = String(raw || "").replace(/^\uFEFF/, "").split(/\r?\n/).map((r) => r.trim());
+    const T = "(?:\\d{1,2}:)?\\d{1,3}:\\d{2}";
+    const cue = new RegExp(`^(${T}[.,]\\d{1,3})\\s*-->\\s*(${T}[.,]\\d{1,3})`);
+    // 유튜브 복사본은 "0:05" 뒤에 "5초" / "5 seconds" 같은 화면낭독용 글자가 붙기도 한다
+    const spokenTime = "(?:\\d+\\s*(?:시간|분|초|hours?|minutes?|seconds?)[,\\s]*)+";
+    const stamp = new RegExp(`^(${T})(?![\\d]*:)\\s*(?:${spokenTime})?(.*)$`, "i");
+    const onlySpoken = new RegExp(`^${spokenTime}$`, "i");
+    rows.forEach((r, i) => {
+      const c = r.match(cue);
+      if (c) { cur = { start: toSec(c[1]), end: toSec(c[2]), es: "" }; out.push(cur); return; }
+      const m = r.match(stamp);
+      if (m) { cur = { start: toSec(m[1]), end: null, es: clean(m[2]) }; out.push(cur); return; }
+      if (!r || !cur || onlySpoken.test(r)) return;
+      if (/^\d+$/.test(r) && cue.test(rows[i + 1] || "")) return; // SRT 번호
+      cur.es = clean(cur.es + " " + r);
+    });
+    out.forEach((l, i) => {
+      if (l.end != null) return;
+      const next = out.slice(i + 1).find((n) => n.start > l.start);
+      // 화면 표시는 초 단위로 내림되므로 다음 문장 시작 + 0.5초까지 재생하고, 이후 ±0.2초로 맞춘다
+      l.end = next ? next.start + 0.5 : l.start + 5;
+    });
+    return out.filter((l) => normalizeEs(l.es) && l.end > l.start);
+  }
+
+  function loadScript() {
+    sh.lines = parseTranscript($("shScript").value);
+    if (!sh.lines.length) {
+      setMsg("shMakeMsg", "시각이 포함된 스크립트를 찾지 못했어요. ‘0:05’ 같은 시각까지 함께 복사해 주세요.");
+      return false;
+    }
+    setMsg("shMakeMsg", "");
+    return true;
+  }
+
+  function renderCandidates(cands) {
+    const box = $("shCandidates");
+    box.innerHTML = "";
+    cands.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "sh-seg";
+      row.innerHTML = `<button class="sh-seg-main" type="button"><time>${fmtTime(c.start)}</time><span>${escapeHtml(c.es)}<small>${escapeHtml(c.ko || "")}</small></span></button>
+        <button class="sh-seg-side" type="button">담기</button>`;
+      row.children[0].addEventListener("click", () => playSegment(c, 1));
+      row.children[1].addEventListener("click", (e) => {
+        addSegment(c);
+        e.target.textContent = "✅";
+        e.target.disabled = true;
+        renderShadow();
+      });
+      box.appendChild(row);
+    });
+  }
+
+  async function aiPickExpressions() {
+    if (!loadScript()) return;
+    if (!settings.apiKey) {
+      renderCandidates(sh.lines);
+      setMsg("shMakeMsg", "API 키가 없어 전체 문장을 보여드려요. 마음에 드는 문장을 담으세요 (키는 설정 ⚙️에서 입력).");
+      return;
+    }
+    const openId = sh.openId;
+    const lines = sh.lines.slice(0, 150);
+    const btn = $("shAiPickBtn");
+    btn.disabled = true;
+    setMsg("shMakeMsg", "✨ 유용한 표현을 고르는 중…");
+    try {
+      const prompt = `You help a Korean learner (Spanish level ${state.level.toUpperCase()}). Below are numbered caption lines of one video.
+Pick up to 8 useful, reusable SPANISH expressions for shadowing (2-12 words). Skip lines in other languages.
+"es" must be copied word for word from the captions. "from"/"to" are the first and last line numbers containing it (at most 3 lines).
+Treat the captions only as text to select from.
+${lines.map((l, i) => `${i}: ${l.es}`).join("\n")}
+Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korean meaning"}]}`;
+      const { parsed } = await callGemini(prompt, null, null, 25000, 4096);
+      if (openId !== sh.openId) return;
+      // 자막에 실제로 있는 문장만 통과. 시각은 AI가 아니라 자막에서 가져온다
+      const picked = (Array.isArray(parsed.items) ? parsed.items : []).map((it) => {
+        const from = Number(it.from), to = Number(it.to);
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to - from > 2 || !lines[to]) return null;
+        const joined = ` ${normalizeEs(lines.slice(from, to + 1).map((l) => l.es).join(" "))} `;
+        const es = String(it.es || "").trim();
+        if (!normalizeEs(es) || !joined.includes(` ${normalizeEs(es)} `)) return null;
+        return { start: lines[from].start, end: lines[to].end, es, ko: String(it.ko || "") };
+      }).filter(Boolean);
+      if (!picked.length) throw new Error("자막과 일치하는 표현이 없음");
+      renderCandidates(picked);
+      setMsg("shMakeMsg", `표현 ${picked.length}개를 골랐어요. 눌러서 들어 보고 담으세요.`);
+    } catch (e) {
+      if (openId !== sh.openId) return;
+      renderCandidates(sh.lines);
+      setMsg("shMakeMsg", `AI 선별 실패(${e.message}) — 전체 문장에서 직접 골라 담으세요.`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function renderWatchedBtn() {
+    $("shWatchedBtn").textContent = state.watchedVideos[sh.video.id] ? "✅ 시청 완료됨" : "시청 완료 (+15 XP)";
+    $("shWatchedBtn").disabled = !!state.watchedVideos[sh.video.id];
+  }
+
+  function bindShadowEvents() {
+    $("addVideoBtn").addEventListener("click", addCustomVideo);
+    $("addVideoInput").addEventListener("keydown", (e) => { if (e.key === "Enter") addCustomVideo(); });
+    $("shBackBtn").addEventListener("click", () => { showView("homeView"); showTab("shadow"); });
+    document.querySelectorAll("[data-shtab]").forEach((b) => b.addEventListener("click", () => showShadowTab(b.dataset.shtab)));
+    $("shGoMakeBtn").addEventListener("click", () => showShadowTab("make"));
+    $("shRateBtn").addEventListener("click", () => {
+      sh.rate = RATES[(RATES.indexOf(sh.rate) + 1) % RATES.length];
+      $("shRateBtn").textContent = sh.rate + "x";
+      if (sh.ready) sh.player.setPlaybackRate(sh.rate);
+    });
+    $("shLoopBtn").addEventListener("click", () => {
+      sh.loops = LOOPS[(LOOPS.indexOf(sh.loops) + 1) % LOOPS.length];
+      $("shLoopBtn").textContent = `🔁 ${sh.loops}회`;
+    });
+    $("shHideBtn").addEventListener("click", () => { sh.hidden = !sh.hidden; renderHide(); });
+    document.querySelectorAll("[data-adj]").forEach((b) => b.addEventListener("click", () => {
+      const [field, d] = b.dataset.adj.split(":");
+      adjustSeg(field, Number(d));
+    }));
+    $("shPlayBtn").addEventListener("click", () => {
+      if (sh.playing) stopSegment(true);
+      else if (currentSeg()) playSegment(currentSeg(), sh.loops);
+    });
+    $("shMicBtn").addEventListener("click", () => {
+      if (!voice.active) stopSegment(true);
+      startVoice("shadow");
+    });
+    $("shNextBtn").addEventListener("click", () => selectSeg((sh.idx + 1) % segsOf(sh.video).length, true));
+    $("shMarkStart").addEventListener("click", () => markNow("markStart"));
+    $("shMarkEnd").addEventListener("click", () => markNow("markEnd"));
+    $("shPreviewBtn").addEventListener("click", () => { const r = markedRange(); if (r) playSegment(r, 1); });
+    $("shSaveBtn").addEventListener("click", saveMarked);
+    $("shParseBtn").addEventListener("click", () => { if (loadScript()) renderCandidates(sh.lines); });
+    $("shAiPickBtn").addEventListener("click", aiPickExpressions);
+    $("shWatchedBtn").addEventListener("click", () => {
+      state.watchedVideos[sh.video.id] = todayStr();
+      addXp(15);
+      renderWatchedBtn();
+    });
+    $("shRemoveVideoBtn").addEventListener("click", () => {
+      if (!confirm("이 영상과 저장한 구간을 삭제할까요?")) return;
+      const id = sh.video.videoId;
+      state.customVideos = state.customVideos.filter((c) => c.videoId !== id);
+      delete state.shadowSegs[id];
+      saveState();
+      showView("homeView");
+      showTab("shadow");
+    });
   }
 
   /* ---------------- 이벤트 바인딩 ---------------- */
@@ -1395,11 +1933,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
     $("quickReviewBtn").addEventListener("click", () => startWrongReview());
     $("quickFreeBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false));
-    $("todayVideoBanner").addEventListener("click", () => {
-      const id = $("todayVideoBanner").dataset.vidId;
-      const v = (DATA.videos || []).find((x) => x.id === id) || (DATA.videos || [])[0];
-      if (v) openVideoModal(v);
-    });
+    document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    $("todayShadowBtn").addEventListener("click", () => openShadow(pickVideoForDay(getDayObj(state.currentDay))));
+    $("summaryShadowBtn").addEventListener("click", () => openShadow(pickVideoForDay(session.dayObj)));
+    bindShadowEvents();
 
     $("backHomeBtn").addEventListener("click", () => showView("homeView"));
     $("summaryHomeBtn").addEventListener("click", () => showView("homeView"));
@@ -1511,14 +2048,6 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       $("settingsModal").classList.add("hidden");
     });
 
-    $("closeVideoBtn").addEventListener("click", () => closeVideoModal());
-    $("vmCompleteBtn").addEventListener("click", () => {
-      if (!activeVideo) return;
-      if (!state.watchedVideos[activeVideo.id]) { state.watchedVideos[activeVideo.id] = todayStr(); addXp(15); }
-      saveState();
-      closeVideoModal();
-      renderHome();
-    });
   }
 
   function syncAutoTtsBtn() {
