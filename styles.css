@@ -738,3 +738,4 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent2); outli
 .phase-ribbon { gap: 8px; }
 .phase-ribbon .level-mini { margin-left: auto; white-space: nowrap; }
 .phase-ribbon .mini-chip { padding: 7px 11px; white-space: nowrap; }
+.roadmap-list h3 { margin: 10px 0 0; font-size: 14px; color: var(--muted); }

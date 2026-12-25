@@ -8,6 +8,13 @@
   "use strict";
 
   const DATA = window.HABLA_DATA;
+  // 확장 묶음(packs.js)을 14일 코스의 Day와 같은 모양으로 맞춘다. day 값이 숫자면 코스, 문자열이면 묶음
+  const PACKS = (DATA.packs || []).map((k) => ({
+    ...k, day: k.id,
+    patterns: k.patterns.map((p, i) => ({ ...p, id: `${k.id}-${i + 1}` })),
+    dialogue: k.patterns.map((p, i) => ({ partnerEs: p.partnerEs, partnerKo: p.partnerKo, patternIdx: i }))
+  })).map((k, i) => ({ k, i })).sort((x, y) => (x.k.added < y.k.added ? 1 : x.k.added > y.k.added ? -1 : x.i - y.i)).map((x) => x.k);
+  const UNITS = [...DATA.days, ...PACKS];
   const STORE_KEY = "habla.v2.state";
   const LEGACY_STORE_KEY = "habla.state.v1";
   const SETTINGS_KEY = "habla.settings.v1";
@@ -45,6 +52,7 @@
       watchedVideos: legacy.watchedVideos || {},
       mem: {},                // 표현별 기억 기록 (적응형 학습)
       memReady: false,
+      unitPicked: false,      // v21: 첫 레슨은 확장 묶음부터
       knownVocab: {},
       recent: [],             // 최근 정답(1)/오답(0)
       lessonCount: 0,
@@ -118,7 +126,7 @@
   }
 
   function getDayObj(dayNum) {
-    return DATA.days.find((d) => d.day === dayNum) || DATA.days[0];
+    return UNITS.find((d) => d.day === dayNum) || DATA.days[0];
   }
 
   /* ---------------- 텍스트 정규화 & 로컬 매칭 ---------------- */
@@ -805,7 +813,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   }
 
   function allPatterns() {
-    return [...DATA.days.flatMap((d) => d.patterns.map((p, i) => ({ p, day: d, partner: d.dialogue.find((x) => x.patternIdx === i) || null }))),
+    return [...UNITS.flatMap((d) => d.patterns.map((p, i) => ({ p, day: d, partner: d.dialogue.find((x) => x.patternIdx === i) || null }))),
       ...Object.values(state.customPatterns).map((p) => ({ p, day: null, partner: p.partnerEs ? { partnerEs: p.partnerEs, partnerKo: p.partnerKo } : null }))];
   }
 
@@ -839,13 +847,40 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     saveState();
   }
 
+  const hasUnknown = (d) => d.patterns.some((p) => !isKnown(p.id));
+
+  /* 코스와 확장 묶음을 번갈아 고른다. 고른 단원은 표현을 모두 익힐 때까지 유지 */
   function syncCourse() {
-    DATA.days.forEach((d) => {
-      if (!state.completedDays[d.day] && d.patterns.every((p) => isKnown(p.id))) state.completedDays[d.day] = todayStr();
+    UNITS.forEach((d) => {
+      if (!state.completedDays[d.day] && !hasUnknown(d)) state.completedDays[d.day] = todayStr();
     });
-    const next = DATA.days.find((d) => d.patterns.some((p) => !isKnown(p.id)));
-    state.currentDay = next ? next.day : DATA.days.length;
-    return !!next;
+    const cur = getDayObj(state.currentDay);
+    if (state.unitPicked && hasUnknown(cur)) return;
+    const next = unitOrder(cur)[0];
+    if (next) state.currentDay = next.day;
+    state.unitPicked = true;
+  }
+
+  // 아직 모르는 표현이 있는 단원을 레슨에 나올 순서로
+  function unitOrder(cur) {
+    // 처음 보는 단원부터, 일부 익힌 단원의 나머지는 나중에 (같은 상황만 반복되지 않게)
+    const freshFirst = (list) => {
+      const open = list.filter(hasUnknown), touched = (d) => d.patterns.some((p) => state.mem[p.id]);
+      return [...open.filter((d) => !touched(d)), ...open.filter(touched)];
+    };
+    const days = freshFirst(DATA.days), packs = freshFirst(PACKS);
+    const [first, second] = typeof cur.day === "number" ? [packs, days] : [days, packs];
+    const mixed = [];
+    for (let i = 0; i < Math.max(first.length, second.length); i++) mixed.push(first[i], second[i]);
+    return mixed.filter(Boolean);
+  }
+
+  // 새로 배울 표현 순서: 틀린 채 끝난 표현 → 지금 단원 → 다음 단원들
+  function unknownQueue() {
+    const cur = getDayObj(state.currentDay);
+    const units = [cur, ...unitOrder(cur).filter((d) => d !== cur)];
+    const every = allPatterns().filter((x) => !isKnown(x.p.id));
+    return [...every.filter((x) => state.mem[x.p.id]), ...units.flatMap((d) => every.filter((x) => x.day === d && !state.mem[x.p.id]))];
   }
 
   function pickVideo() {
@@ -857,12 +892,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   /* 오늘 레슨 구성: 복습할 때가 된 표현 + 아직 모르는 표현만 (모자라면 다음 Day에서 당겨 온다) */
   function planLesson() {
-    const inCourse = syncCourse();
+    syncCourse();
     const today = todayStr();
     const every = allPatterns();
-    // 맞춤 레슨에서 틀린 채 끝난 표현도 다시 새 표현으로 넣는다
-    const missed = every.filter((x) => !x.day && state.mem[x.p.id] && !isKnown(x.p.id));
-    const news = [...missed, ...every.filter((x) => x.day && !isKnown(x.p.id))].slice(0, NEW_PER_LESSON);
+    const news = unknownQueue().slice(0, NEW_PER_LESSON);
     const known = every.filter((x) => isKnown(x.p.id));
     const weakFirst = (x, y) => {
       const a = state.mem[x.p.id], b = state.mem[y.p.id];
@@ -870,7 +903,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     };
     let reviews = known.filter((x) => state.mem[x.p.id].due <= today).sort(weakFirst);
     if (!news.length && !reviews.length) reviews = known.sort(weakFirst);
-    return { inCourse, news, reviews: reviews.slice(0, news.length ? REVIEW_PER_LESSON : 8), day: getDayObj(state.currentDay), video: pickVideo() };
+    return { news, reviews: reviews.slice(0, news.length ? REVIEW_PER_LESSON : 8), day: getDayObj(state.currentDay), video: pickVideo() };
   }
 
   function turnItem(p, phaseType, phaseLabel, extra) {
@@ -896,7 +929,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     const pairs = news.map(newPatternItems);
     pairs.forEach((i) => queue.push(i.listen));
     pairs.forEach((i) => queue.push(i.say));
-    const pool = [...new Set(DATA.days.flatMap((d) => (d.vocab || []).map((v) => v.es)))];
+    const pool = [...new Set(UNITS.flatMap((d) => (d.vocab || []).map((v) => v.es)))];
     vocab.forEach((v) => queue.push({
       phaseLabel: "4단계 · 핵심 단어", phaseType: "vocab", promptKo: v.ko, answerEs: v.es, alts: [], tip: v.tip || "",
       choices: shuffled([v.es, ...shuffled(pool.filter((x) => normalizeEs(x) !== normalizeEs(v.es))).slice(0, 3)])
@@ -906,11 +939,11 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   function pickVocab(news) {
     const days = [...new Set(news.map((x) => x.day).filter(Boolean))];
-    const fresh = [...days, ...DATA.days].flatMap((d) => d.vocab || []).filter((v) => !state.knownVocab[normalizeEs(v.es)]);
+    const fresh = [...days, ...UNITS].flatMap((d) => d.vocab || []).filter((v) => !state.knownVocab[normalizeEs(v.es)]);
     return fresh.filter((v, i) => fresh.findIndex((w) => normalizeEs(w.es) === normalizeEs(v.es)) === i).slice(0, 4);
   }
 
-  function lessonName(d) { return d.day ? `Day ${d.day}` : "🎯 맞춤"; }
+  function lessonName(d) { return typeof d.day === "number" && d.day ? `Day ${d.day}` : d.day ? d.theme : "🎯 맞춤"; }
 
   function showLesson(dayObj, items, idx, patterns) {
     Object.assign(session, { kind: "day", dayObj, items, idx, patterns, answered: false, earnedXp: 0 });
@@ -973,7 +1006,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       const sayAt = session.items.findIndex((x, i) => i > session.idx && x.patternId === id && x.phaseType !== "repeat");
       const used = new Set(session.items.map((x) => x.patternId));
       const swap = item.phaseType === "repeat" && session.dayObj.day
-        ? allPatterns().find((x) => x.day && !isKnown(x.p.id) && !used.has(x.p.id)) : null;
+        ? unknownQueue().find((x) => !used.has(x.p.id)) : null;
       session.patterns = session.patterns.filter((p) => p.id !== id);
       if (swap) {
         const n = newPatternItems(swap);
@@ -1517,7 +1550,7 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     const resume = resumable();
     const curDay = plan.day;
     const hasLesson = plan.news.length + plan.reviews.length > 0;
-    $("todayDayBadge").textContent = `${plan.news.length ? `DAY ${curDay.day}` : "복습"} · ${DATA.levels[state.level].label}`;
+    $("todayDayBadge").textContent = `${plan.news.length ? lessonName(curDay) : "복습"} · ${DATA.levels[state.level].label}`;
     $("todayDayTitle").textContent = plan.news.length ? `${curDay.icon} ${curDay.title}` : "🔁 약한 표현 다지기";
     $("todayDayGoal").textContent = `복습 ${plan.reviews.length}개 · 새 표현 ${plan.news.length}개로 오늘 레슨을 짰어요`;
     $("todayPreview").innerHTML = plan.news.map((x) => `<li>${escapeHtml(x.p.ko)}</li>`).join("");
@@ -1541,12 +1574,17 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     $("todayShadowBtn").classList.toggle("hidden", !plan.video);
 
     // 14일 로드맵
-    const doneCount = DATA.days.filter((d) => state.completedDays[d.day]).length;
-    $("courseProgressText").textContent = `${DATA.days.length}일 중 ${doneCount}일 완료 · 표현 4개를 모두 외워 말하면 완료돼요`;
-    $("courseBar").style.width = (doneCount / DATA.days.length) * 100 + "%";
+    const doneCount = UNITS.filter((d) => state.completedDays[d.day]).length;
+    $("courseProgressText").textContent = `${UNITS.length}개 주제 중 ${doneCount}개 완료 · 표현 4개를 모두 외워 말하면 완료돼요`;
+    $("courseBar").style.width = (doneCount / UNITS.length) * 100 + "%";
     const list = $("roadmapList");
     list.innerHTML = "";
-    DATA.days.forEach((d) => {
+    UNITS.forEach((d) => {
+      if (d === DATA.days[0] || d === PACKS[0]) {
+        const h = document.createElement("h3");
+        h.textContent = d === PACKS[0] ? `확장 표현 ${PACKS.length}개 주제` : "기본 코스 14일";
+        list.appendChild(h);
+      }
       const done = !!state.completedDays[d.day];
       const isCur = d.day === state.currentDay;
       const node = document.createElement("button");
@@ -1554,7 +1592,7 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
       node.className = "day-row" + (done ? " done" : "") + (isCur ? " current" : "");
       node.innerHTML = `
         <span class="day-ico">${d.icon}</span>
-        <span class="link-body"><small>DAY ${d.day}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
+        <span class="link-body"><small>${escapeHtml(lessonName(d))}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
         <span class="link-go">${done ? "✅" : "→"}</span>`;
       node.addEventListener("click", () => {
         startDayLesson(d.day);
