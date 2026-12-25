@@ -739,3 +739,68 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent2); outli
 .phase-ribbon .level-mini { margin-left: auto; white-space: nowrap; }
 .phase-ribbon .mini-chip { padding: 7px 11px; white-space: nowrap; }
 .roadmap-list h3 { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+
+/* P0: 일상 회화 14일 코스 + 자막 숨김 실전 음성 회화 모드 */
+.link-card.blind-cta {
+  border-color: rgba(124, 108, 255, .45);
+  background: linear-gradient(135deg, rgba(124, 108, 255, .14), rgba(34, 211, 238, .08));
+}
+.blind-sub { display: block; margin-top: 2px; font-style: normal; font-size: 11.5px; color: var(--muted); }
+.quick-btn.blind-quick {
+  border-color: rgba(124, 108, 255, .45);
+  background: rgba(124, 108, 255, .12);
+}
+.partner-bubble.blind-masked .partner-es,
+.partner-bubble.blind-masked .partner-ko {
+  filter: blur(7px);
+  user-select: none;
+  opacity: .55;
+  transition: filter .18s ease, opacity .18s ease;
+}
+.ft-voice-banner {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(124, 108, 255, .16), rgba(34, 211, 238, .09));
+  border: 1px solid rgba(124, 108, 255, .38);
+}
+.ft-voice-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+.ft-voice-status { font-size: 12.2px; font-weight: 800; color: #e2e8f0; }
+.ft-voice-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+#ftBlindBtn.on, #partnerBlindBtn.on {
+  background: rgba(124, 108, 255, .28);
+  border-color: rgba(124, 108, 255, .65);
+  color: #e9e6ff;
+}
+.bubble.ai.blind-card .blind-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bubble.ai.blind-card .blind-mask-hint {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #c7d2fe;
+}
+.bubble.ai.blind-card .blind-es,
+.bubble.ai.blind-card .blind-ko {
+  margin-top: 6px;
+}
+.bubble.ai.blind-card .blind-es.hidden,
+.bubble.ai.blind-card .blind-ko.hidden {
+  display: none;
+}
+.free-talk-blind .ft-input-row {
+  align-items: center;
+}
+.free-talk-blind .ft-mic-btn {
+  min-width: 58px;
+  min-height: 48px;
+  font-size: 18px;
+  background: linear-gradient(135deg, #7c6cff, #5b4df5);
+  color: #fff;
+  border-color: transparent;
+}
+.recap-item.ft-recap { flex-direction: column; align-items: flex-start; gap: 3px; }
+.recap-item.ft-recap small { font-size: 11px; color: var(--muted); }

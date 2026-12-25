@@ -8,12 +8,26 @@
   "use strict";
 
   const DATA = window.HABLA_DATA;
-  // 확장 묶음(packs.js)을 14일 코스의 Day와 같은 모양으로 맞춘다. day 값이 숫자면 코스, 문자열이면 묶음
+  // 일상 회화 14일 코스 (Week 1 일상 관계·업무 → Week 2 생활·깊은 대화)
+  const DAILY_COURSE_IDS = [
+    "p001", "p015", "p016", "p003", "p002", "p004", "p005",
+    "p006", "p007", "p022", "p013", "p017", "p018", "p024"
+  ];
+  const DAILY_DAY_MAP = Object.fromEntries(DAILY_COURSE_IDS.map((id, i) => [id, i + 1]));
+
+  // 확장 묶음(packs.js)을 14일 코스의 Day와 같은 모양으로 맞춘다. 일상 회화 14일 코스를 앞쪽에 배치
   const PACKS = (DATA.packs || []).map((k) => ({
     ...k, day: k.id,
+    dailyDay: DAILY_DAY_MAP[k.id] || 0,
     patterns: k.patterns.map((p, i) => ({ ...p, id: `${k.id}-${i + 1}` })),
     dialogue: k.patterns.map((p, i) => ({ partnerEs: p.partnerEs, partnerKo: p.partnerKo, patternIdx: i }))
-  })).map((k, i) => ({ k, i })).sort((x, y) => (x.k.added < y.k.added ? 1 : x.k.added > y.k.added ? -1 : x.i - y.i)).map((x) => x.k);
+  })).map((k, i) => ({ k, i })).sort((x, y) => {
+    const dx = x.k.dailyDay || 999, dy = y.k.dailyDay || 999;
+    if (dx !== dy) return dx - dy;
+    return x.k.added < y.k.added ? 1 : x.k.added > y.k.added ? -1 : x.i - y.i;
+  }).map((x) => x.k);
+  const DAILY_UNITS = PACKS.filter((k) => k.dailyDay > 0);
+  const EXTRA_PACKS = PACKS.filter((k) => !k.dailyDay);
   const UNITS = [...DATA.days, ...PACKS];
   const STORE_KEY = "habla.v2.state";
   const LEGACY_STORE_KEY = "habla.state.v1";
@@ -234,7 +248,7 @@
     window.speechSynthesis.onvoiceschanged = loadVoices;
   }
 
-  function speakEs(text, onDone) {
+  function speakEs(text, onDone, rateOverride) {
     if (!text || !("speechSynthesis" in window)) {
       if (onDone) setTimeout(onDone, 800);
       return;
@@ -246,7 +260,7 @@
       const u = new SpeechSynthesisUtterance(text);
       u.lang = "es-ES";
       if (esVoice) u.voice = esVoice;
-      u.rate = Number(settings.ttsRate) || 0.9;
+      u.rate = Number(rateOverride || settings.ttsRate) || 0.9;
       u.onend = finish;
       u.onerror = finish;
       window.speechSynthesis.speak(u);
@@ -555,7 +569,13 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   function onVoiceTranscript(text, isFinal) {
     if (!text) return;
-    if (voice.target === "freetalk") { $("ftInput").value = text; return; }
+    if (voice.target === "freetalk") {
+      $("ftInput").value = text;
+      if (session.blindVoice && isFinal && text.trim()) {
+        sendFreeTalkTurn();
+      }
+      return;
+    }
     if (voice.target === "shadow") { onShadowTranscript(text, isFinal); return; }
     const item = currentTurnItem();
     if (!item || session.answered) return;
@@ -795,7 +815,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     answered: false,
     earnedXp: 0,
     ftTurn: 1,
-    ftHistory: []
+    ftHistory: [],
+    blindVoice: false,
+    blindPartner: false,
+    lastAiEs: ""
   };
 
   function currentTurnItem() { return session.items[session.idx] || null; }
@@ -943,7 +966,10 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     return fresh.filter((v, i) => fresh.findIndex((w) => normalizeEs(w.es) === normalizeEs(v.es)) === i).slice(0, 4);
   }
 
-  function lessonName(d) { return typeof d.day === "number" && d.day ? `Day ${d.day}` : d.day ? d.theme : "🎯 맞춤"; }
+  function lessonName(d) {
+    if (d && d.dailyDay) return `일상 Day ${d.dailyDay}`;
+    return typeof d.day === "number" && d.day ? `여행 Day ${d.day}` : d.day ? d.theme : "🎯 맞춤";
+  }
 
   function showLesson(dayObj, items, idx, patterns) {
     Object.assign(session, { kind: "day", dayObj, items, idx, patterns, answered: false, earnedXp: 0 });
@@ -1202,6 +1228,10 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     const isVocab = item.phaseType === "vocab";
 
     $("partnerBox").classList.toggle("hidden", !isDialogue);
+    $("partnerBlindBtn").classList.toggle("hidden", !isDialogue);
+    $("partnerBox").classList.toggle("blind-masked", isDialogue && session.blindPartner);
+    $("partnerBlindBtn").classList.toggle("on", session.blindPartner);
+    $("partnerBlindBtn").textContent = session.blindPartner ? "🙈 자막 숨김 ON" : "🙈 자막 숨김";
     $("exprModelBox").classList.toggle("hidden", !isRepeat);
     $("vocabChoices").classList.toggle("hidden", !isVocab);
     $("modeSwitch").classList.toggle("hidden", isVocab);
@@ -1383,15 +1413,47 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     renderTurn();
   }
 
-  /* ---------------- 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴) ---------------- */
-  function startFreeTalk(dayObj, fromDayLesson) {
+  /* ---------------- 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴 · 자막 숨김 실전 음성 지원) ---------------- */
+  function setBlindStatus(msg) {
+    const el = $("ftVoiceStatus");
+    if (el) el.textContent = msg;
+  }
+
+  function syncBlindModeUi() {
+    const on = !!session.blindVoice;
+    $("freeTalkArea").classList.toggle("free-talk-blind", on);
+    $("ftVoiceBanner").classList.toggle("hidden", !on);
+    $("ftBlindBtn").classList.toggle("on", on);
+    $("ftBlindBtn").setAttribute("aria-pressed", String(on));
+    $("ftBlindBtn").textContent = on ? "🙈 자막 숨김 ON" : "🙈 자막 숨김";
+    $("ftRevealAllBtn").textContent = on ? "👁 전체 자막 열기" : "🙈 자막 다시 숨기기";
+    document.querySelectorAll("#chatLog .bubble.ai.blind-card").forEach((b) => {
+      const esEl = b.querySelector(".blind-es");
+      const koEl = b.querySelector(".blind-ko");
+      const peek = b.querySelector(".blind-peek-btn");
+      if (!on) {
+        if (esEl) esEl.classList.remove("hidden");
+        if (koEl) koEl.classList.remove("hidden");
+        if (peek) peek.textContent = "👁 자막 표시 중";
+      } else {
+        const stage = Number(b.dataset.peekStage || "0");
+        if (esEl) esEl.classList.toggle("hidden", stage < 1);
+        if (koEl) koEl.classList.toggle("hidden", stage < 2);
+        if (peek) peek.textContent = stage === 0 ? "👁 스페인어 보기" : stage === 1 ? "👁 한국어 뜻 보기" : "🙈 숨기기";
+      }
+    });
+  }
+
+  function startFreeTalk(dayObj, fromDayLesson, opts = {}) {
     const targetDay = dayObj || getDayObj(state.currentDay);
     if (fromDayLesson) saveLesson();
-    else session.patterns = planLesson().news.map((x) => x.p);
+    else session.patterns = (targetDay.patterns || []).slice(0, 4);
     session.kind = fromDayLesson ? "day" : "freetalk";
     session.dayObj = targetDay;
     session.ftTurn = 1;
     session.ftHistory = [];
+    session.blindVoice = !!opts.blind;
+    session.lastAiEs = "";
     if (!fromDayLesson) session.earnedXp = 0;
 
     showView("playView");
@@ -1399,29 +1461,90 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     $("videoStageArea").classList.add("hidden");
     $("freeTalkArea").classList.remove("hidden");
     $("ftFinishBtn").classList.add("hidden");
-    $("playStageTitle").textContent = fromDayLesson ? `${lessonName(targetDay)} · 5단계 AI 자유 대화` : "AI 자유 대화";
+    $("playStageTitle").textContent = session.blindVoice
+      ? `🎧 자막 숨김 실전 음성 회화 · ${targetDay.title}`
+      : (fromDayLesson ? `${lessonName(targetDay)} · 5단계 AI 자유 대화` : "AI 자유 대화");
     $("playStageSub").textContent = "1 / 5";
     $("playProgressBar").style.width = "88%";
     $("ftTopicLabel").textContent = `${targetDay.icon} ${targetDay.title}`;
     $("ftAiStatus").textContent = settings.apiKey ? `✨ ${savedModel("smart") || "Gemini AI"}` : "⚠️ 오프라인";
     $("ftTurnCounter").textContent = "1 / 5";
-    $("ftMissionBox").textContent = session.patterns.length ? "🎯 써 볼 표현: " + session.patterns.slice(0, 4).map(esFor).join(" / ") : "🎯 배운 표현으로 자유롭게 말해 보세요";
+    $("ftMissionBox").textContent = session.blindVoice
+      ? "🎧 자막 없이 음성만 듣고 마이크로 바로 답해 보세요. 5턴 완료 시 전체 자막과 교정을 공개합니다."
+      : (session.patterns.length ? "🎯 써 볼 표현: " + session.patterns.slice(0, 4).map(esFor).join(" / ") : "🎯 배운 표현으로 자유롭게 말해 보세요");
     $("ftInput").value = "";
     $("chatLog").innerHTML = "";
+    syncBlindModeUi();
 
-    session.ftHistory.push({ role: "ai", es: targetDay.freeTalk.openingEs });
-    appendChat("ai", targetDay.freeTalk.openingEs, targetDay.freeTalk.openingKo);
-    if (settings.autoPlayPartner) setTimeout(() => speakEs(targetDay.freeTalk.openingEs), 200);
+    const openEs = targetDay.freeTalk.openingEs;
+    const openKo = targetDay.freeTalk.openingKo;
+    session.lastAiEs = openEs;
+    session.ftHistory.push({ role: "ai", es: openEs, ko: openKo });
+    appendChat("ai", openEs, openKo);
+    if (session.blindVoice || settings.autoPlayPartner) {
+      setBlindStatus("🔊 상대방이 말하고 있어요…");
+      setTimeout(() => speakEs(openEs, () => {
+        setBlindStatus("🎙️ 마이크를 누르고 자막 없이 답해 보세요");
+      }), 200);
+    }
   }
 
   function appendChat(role, es, ko, corrText) {
     const log = $("chatLog");
     const b = document.createElement("div");
     b.className = "bubble " + role;
-    b.innerHTML = `<div>${escapeHtml(es)}</div>`;
-    if (ko) b.innerHTML += `<span class="ko">${escapeHtml(ko)}</span>`;
-    if (corrText) b.innerHTML += `<span class="corr">✏️ ${escapeHtml(corrText)}</span>`;
-    if (role === "ai") { b.style.cursor = "pointer"; b.addEventListener("click", () => speakEs(es)); }
+    if (role === "ai") {
+      b.classList.add("blind-card");
+      b.dataset.peekStage = "0";
+      const hide = !!session.blindVoice;
+      const bar = document.createElement("div");
+      bar.className = "blind-audio-bar";
+      const playB = document.createElement("button");
+      playB.type = "button";
+      playB.className = "mini-chip";
+      playB.textContent = "🔊 듣기";
+      playB.addEventListener("click", (e) => { e.stopPropagation(); speakEs(es); });
+      const slowB = document.createElement("button");
+      slowB.type = "button";
+      slowB.className = "mini-chip";
+      slowB.textContent = "🐢 0.75x";
+      slowB.addEventListener("click", (e) => { e.stopPropagation(); speakEs(es, null, 0.75); });
+      const peekB = document.createElement("button");
+      peekB.type = "button";
+      peekB.className = "mini-chip blind-peek-btn";
+      peekB.textContent = hide ? "👁 스페인어 보기" : "👁 자막 표시 중";
+      const esEl = document.createElement("div");
+      esEl.className = "blind-es" + (hide ? " hidden" : "");
+      esEl.textContent = es;
+      const koEl = document.createElement("span");
+      koEl.className = "ko blind-ko" + (hide ? " hidden" : "");
+      koEl.textContent = ko || "";
+
+      peekB.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const cur = Number(b.dataset.peekStage || "0");
+        const next = cur >= 2 ? 0 : cur + 1;
+        b.dataset.peekStage = String(next);
+        esEl.classList.toggle("hidden", next < 1);
+        koEl.classList.toggle("hidden", next < 2);
+        peekB.textContent = next === 0 ? "👁 스페인어 보기" : next === 1 ? "👁 한국어 뜻 보기" : "🙈 숨기기";
+      });
+
+      if (hide) {
+        bar.appendChild(playB);
+        bar.appendChild(slowB);
+        bar.appendChild(peekB);
+        b.appendChild(bar);
+      }
+      b.appendChild(esEl);
+      if (ko) b.appendChild(koEl);
+      b.style.cursor = "pointer";
+      b.addEventListener("click", () => speakEs(es));
+    } else {
+      b.innerHTML = `<div>${escapeHtml(es)}</div>`;
+      if (ko) b.innerHTML += `<span class="ko">${escapeHtml(ko)}</span>`;
+      if (corrText) b.innerHTML += `<span class="corr">✏️ ${escapeHtml(corrText)}</span>`;
+    }
     log.appendChild(b);
     log.scrollTop = log.scrollHeight;
     return b;
@@ -1437,15 +1560,22 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     if (!text) return;
     $("ftInput").value = "";
     $("ftSendBtn").disabled = true;
+    if (session.blindVoice) setBlindStatus("💭 상대방이 답변을 생각하고 있어요…");
 
     const uBubble = appendChat("user", text, "", "");
-    const thinking = appendChat("ai", "Pensando…", "AI가 내 말을 듣고 답하는 중…");
+    const thinking = document.createElement("div");
+    thinking.className = "bubble ai";
+    thinking.innerHTML = "<div>Pensando…</div><span class=\"ko\">AI가 내 말을 듣고 답하는 중…</span>";
+    $("chatLog").appendChild(thinking);
+    $("chatLog").scrollTop = $("chatLog").scrollHeight;
 
-    session.ftHistory.push({ role: "user", es: text });
+    const userEntry = { role: "user", es: text, corr: "" };
+    session.ftHistory.push(userEntry);
     const res = await aiFreeTalkReply(text, session.ftHistory, session.dayObj, session.ftTurn);
     thinking.remove();
 
     const corr = [res.correctionEs, res.correctionKo].filter(Boolean).join(" — ");
+    userEntry.corr = corr;
     if (corr) {
       const cEl = document.createElement("span");
       cEl.className = "corr";
@@ -1453,12 +1583,18 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
       uBubble.appendChild(cEl);
     }
     $("ftAiStatus").textContent = res.isFallback ? "⚠️ 오류/오프라인" : `✨ ${savedModel("smart") || "Gemini AI"}`;
+    session.lastAiEs = res.replyEs;
     appendChat("ai", res.replyEs, res.replyKo);
-    session.ftHistory.push({ role: "ai", es: res.replyEs });
+    session.ftHistory.push({ role: "ai", es: res.replyEs, ko: res.replyKo });
 
     addXp(10);
     session.earnedXp += 10;
-    if (settings.autoPlayPartner) speakEs(res.replyEs);
+    if (session.blindVoice || settings.autoPlayPartner) {
+      setBlindStatus("🔊 상대방이 말하고 있어요…");
+      speakEs(res.replyEs, () => {
+        setBlindStatus(session.ftTurn >= 5 ? "🎉 5턴 완료! 완료 버튼을 눌러 전체 자막을 확인하세요" : "🎙️ 마이크를 누르고 자막 없이 답해 보세요");
+      });
+    }
 
     if (session.ftTurn >= 5) {
       $("ftTurnCounter").textContent = "5 / 5 완료!";
@@ -1474,6 +1610,7 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
 
   function finishSession() {
     const isDay = session.kind === "day" && session.dayObj;
+    const isFt = session.kind === "freetalk";
     if (isDay) {
       state.stars += 3;
       state.lessonCount += 1;
@@ -1484,10 +1621,14 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
 
     showView("summaryView");
     const totalLearned = Object.keys(state.learnedPatterns).length;
-    $("summaryTitle").textContent = isDay ? (session.dayObj.day ? "오늘 레슨 완료!" : `${session.dayObj.title} 완료!`) : "연습 완료!";
+    $("summaryTitle").textContent = isDay
+      ? (session.dayObj.day ? "오늘 레슨 완료!" : `${session.dayObj.title} 완료!`)
+      : (session.blindVoice ? "🎧 자막 숨김 실전 음성 회화 완료!" : "연습 완료!");
     $("summaryDesc").textContent = isDay
       ? lessonOutcome()
-      : "잘하셨어요! 꾸준히 말할수록 입이 트입니다.";
+      : (session.blindVoice
+        ? "숨겼던 전체 대화 자막과 교정 포인트를 아래에서 눌러 다시 들어 보세요."
+        : "잘하셨어요! 꾸준히 말할수록 입이 트입니다.");
     $("sumXp").textContent = "+" + session.earnedXp;
     $("sumStars").textContent = isDay ? "+3" : "+1";
     $("sumLearned").textContent = totalLearned + "문장";
@@ -1507,6 +1648,18 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
       recap.classList.remove("hidden");
       $("summaryNextBtn").textContent = "새 표현으로 이어하기 →";
       $("summaryNextBtn").classList.toggle("hidden", !planLesson().news.length);
+    } else if (isFt && session.ftHistory.length) {
+      session.ftHistory.forEach((m) => {
+        const row = document.createElement("div");
+        row.className = "recap-item ft-recap";
+        const who = m.role === "ai" ? "🤖 상대방" : "🗣️ 나";
+        row.innerHTML = `<small>${who}</small><b>${escapeHtml(m.es)}</b>${m.ko ? `<span>${escapeHtml(m.ko)}</span>` : ""}${m.corr ? `<small style="color:#fcd34d">✏️ ${escapeHtml(m.corr)}</small>` : ""}`;
+        row.style.cursor = "pointer";
+        row.addEventListener("click", () => speakEs(m.es));
+        recap.appendChild(row);
+      });
+      recap.classList.remove("hidden");
+      $("summaryNextBtn").classList.add("hidden");
     } else {
       recap.classList.add("hidden");
       $("summaryNextBtn").classList.add("hidden");
@@ -1573,31 +1726,42 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     $("todayShadowTitle").textContent = plan.video ? plan.video.title : "";
     $("todayShadowBtn").classList.toggle("hidden", !plan.video);
 
-    // 14일 로드맵
+    // 일상 회화 14일 코스 + 전체 로드맵
+    const dailyDone = DAILY_UNITS.filter((d) => state.completedDays[d.day]).length;
+    if ($("dailyCourseMini")) $("dailyCourseMini").textContent = `일상 회화 14일 코스 (${dailyDone}/14 완료) · ${curDay.title} 주제로 5턴 실전`;
+    if ($("dailyProgressText")) $("dailyProgressText").textContent = `핵심 일상 회화 14일 중 ${dailyDone}일 완료 · 안부·약속·직장·생활·의견`;
+    if ($("dailyCourseBar")) $("dailyCourseBar").style.width = (dailyDone / Math.max(1, DAILY_UNITS.length)) * 100 + "%";
+
     const doneCount = UNITS.filter((d) => state.completedDays[d.day]).length;
-    $("courseProgressText").textContent = `${UNITS.length}개 주제 중 ${doneCount}개 완료 · 표현 4개를 모두 외워 말하면 완료돼요`;
+    $("courseProgressText").textContent = `전체 ${UNITS.length}개 주제 중 ${doneCount}개 완료 · 표현 4개를 모두 외워 말하면 완료돼요`;
     $("courseBar").style.width = (doneCount / UNITS.length) * 100 + "%";
     const list = $("roadmapList");
     list.innerHTML = "";
-    UNITS.forEach((d) => {
-      if (d === DATA.days[0] || d === PACKS[0]) {
-        const h = document.createElement("h3");
-        h.textContent = d === PACKS[0] ? `확장 표현 ${PACKS.length}개 주제` : "기본 코스 14일";
-        list.appendChild(h);
-      }
-      const done = !!state.completedDays[d.day];
-      const isCur = d.day === state.currentDay;
-      const node = document.createElement("button");
-      node.type = "button";
-      node.className = "day-row" + (done ? " done" : "") + (isCur ? " current" : "");
-      node.innerHTML = `
-        <span class="day-ico">${d.icon}</span>
-        <span class="link-body"><small>${escapeHtml(lessonName(d))}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
-        <span class="link-go">${done ? "✅" : "→"}</span>`;
-      node.addEventListener("click", () => {
-        startDayLesson(d.day);
+    const sections = [
+      { title: `🗣️ 일상 회화 14일 코스 (${dailyDone}/14)`, items: DAILY_UNITS },
+      { title: "✈️ 여행·생존 회화 14일 코스", items: DATA.days },
+      { title: `🧩 생활 확장 ${EXTRA_PACKS.length}개 주제`, items: EXTRA_PACKS }
+    ];
+    sections.forEach((sec) => {
+      if (!sec.items.length) return;
+      const h = document.createElement("h3");
+      h.textContent = sec.title;
+      list.appendChild(h);
+      sec.items.forEach((d) => {
+        const done = !!state.completedDays[d.day];
+        const isCur = d.day === state.currentDay;
+        const node = document.createElement("button");
+        node.type = "button";
+        node.className = "day-row" + (done ? " done" : "") + (isCur ? " current" : "");
+        node.innerHTML = `
+          <span class="day-ico">${d.icon}</span>
+          <span class="link-body"><small>${escapeHtml(lessonName(d))}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
+          <span class="link-go">${done ? "✅" : "→"}</span>`;
+        node.addEventListener("click", () => {
+          startDayLesson(d.day);
+        });
+        list.appendChild(node);
       });
-      list.appendChild(node);
     });
 
     $("quickReviewCount").textContent = `${state.wrongNotes.length}문장`;
@@ -2273,7 +2437,29 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
     $("levelAdviceNo").addEventListener("click", () => { state.recent = []; saveState(); renderHome(); });
 
     $("quickReviewBtn").addEventListener("click", () => startWrongReview());
-    $("quickFreeBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false));
+    $("quickBlindBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false, { blind: true }));
+    $("todayBlindVoiceBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false, { blind: true }));
+    $("quickFreeBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false, { blind: false }));
+    $("partnerBlindBtn").addEventListener("click", () => {
+      session.blindPartner = !session.blindPartner;
+      $("partnerBox").classList.toggle("blind-masked", session.blindPartner);
+      $("partnerBlindBtn").classList.toggle("on", session.blindPartner);
+      $("partnerBlindBtn").textContent = session.blindPartner ? "🙈 자막 숨김 ON" : "🙈 자막 숨김";
+    });
+    $("ftBlindBtn").addEventListener("click", () => {
+      session.blindVoice = !session.blindVoice;
+      syncBlindModeUi();
+    });
+    $("ftRevealAllBtn").addEventListener("click", () => {
+      session.blindVoice = !session.blindVoice;
+      syncBlindModeUi();
+    });
+    $("ftReplayLastBtn").addEventListener("click", () => {
+      if (session.lastAiEs) speakEs(session.lastAiEs);
+    });
+    $("ftSlowLastBtn").addEventListener("click", () => {
+      if (session.lastAiEs) speakEs(session.lastAiEs, null, 0.75);
+    });
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
     $("todayShadowBtn").addEventListener("click", () => openShadow(pickVideo()));
     $("summaryShadowBtn").addEventListener("click", () => openShadow((session.items.find((x) => x.video) || {}).video || pickVideo()));
