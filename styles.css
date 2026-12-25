@@ -729,3 +729,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent2); outli
 #shSpoken.verdict-bad { border-color: var(--bad); background: rgba(239, 68, 68, 0.12); }
 #shSpoken.verdict-none { border-color: var(--warn); background: rgba(245, 158, 11, 0.12); }
 .seg-score { font-style: normal; font-weight: 800; font-size: 12px; color: var(--accent2); }
+
+/* ============ v20: 적응형 레슨 ============ */
+.today-preview { margin: 0; padding: 0 0 0 18px; font-size: 14px; line-height: 1.6; word-break: keep-all; }
+.today-preview:empty { display: none; }
+.topic-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.topic-chips .mode-pill { padding: 8px 12px; font-size: 12px; }
+.phase-ribbon { gap: 8px; }
+.phase-ribbon .level-mini { margin-left: auto; white-space: nowrap; }
+.phase-ribbon .mini-chip { padding: 7px 11px; white-space: nowrap; }

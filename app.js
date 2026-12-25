@@ -17,8 +17,7 @@
 
   const $ = (id) => document.getElementById(id);
 
-  function todayStr() {
-    const d = new Date();
+  function todayStr(d = new Date()) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
@@ -44,6 +43,14 @@
       lastStudyDate: legacy.lastStudyDate || "",
       wrongNotes: [],
       watchedVideos: legacy.watchedVideos || {},
+      mem: {},                // 표현별 기억 기록 (적응형 학습)
+      memReady: false,
+      knownVocab: {},
+      recent: [],             // 최근 정답(1)/오답(0)
+      lessonCount: 0,
+      topic: "알아서 추천",
+      customPatterns: {},     // AI 맞춤 레슨에서 배운 표현
+      customTitles: [],
       shadowSegs: {},         // { videoId: [{ id, start, end, es, ko, done }] }
       shadowSeen: {},         // { videoId: [이미 넣어 준 기본 구간 id] } — 삭제한 기본 구간이 되살아나지 않게
       customVideos: []        // [{ id, videoId, title }]
@@ -387,7 +394,7 @@ Reply with raw JSON only: {"accept":true/false,"corrected":"natural Spanish","fe
     }
     try {
       const hist = history.slice(-8).map((h) => `${h.role === "ai" ? "Partner" : "User"}: ${h.es}`).join("\n");
-      const todayPats = dayObj.patterns.map((p) => esFor(p)).join(" | ");
+      const todayPats = session.patterns.map((p) => esFor(p)).join(" | ") || "free choice";
       const prompt = `Warm Spanish partner (Spain Spanish, level ${state.level.toUpperCase()} — keep reply VERY short and easy!).
 Lesson topic: "${dayObj.title}". Today's patterns: ${todayPats}.
 Turn ${turnNum}/5.
@@ -774,6 +781,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     kind: "day", // "day" | "review" | "freetalk"
     dayObj: null,
     items: [],
+    patterns: [],
     idx: 0,
     currentMode: "speak",
     answered: false,
@@ -784,124 +792,301 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
 
   function currentTurnItem() { return session.items[session.idx] || null; }
 
-  function pickVideoForDay(dayObj) {
-    const videos = DATA.videos || [];
-    if (!videos.length) return null;
-    const levelMatched = videos.filter((v) => Array.isArray(v.levels) && v.levels.includes(state.level));
-    const pool = levelMatched.length ? levelMatched : videos;
-    return pool[(dayObj.day - 1) % pool.length] || videos[0];
+  /* ---------------- 적응형 학습: 표현별 기억 기록 + 간격 복습 ----------------
+     mem[표현 id] = { box, due, last, miss }  box 0 = 아직 모름(다음 레슨에 다시), 1 이상 = 외워 말하기 통과 */
+  const REVIEW_DAYS = [1, 1, 3, 7, 16, 35, 60];
+  const NEW_PER_LESSON = 4;
+  const REVIEW_PER_LESSON = 4;
+
+  function dateAfter(days) {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return todayStr(d);
   }
 
-  function buildDayQueue(dayObj) {
-    const queue = [];
+  function allPatterns() {
+    return [...DATA.days.flatMap((d) => d.patterns.map((p, i) => ({ p, day: d, partner: d.dialogue.find((x) => x.patternIdx === i) || null }))),
+      ...Object.values(state.customPatterns).map((p) => ({ p, day: null, partner: p.partnerEs ? { partnerEs: p.partnerEs, partnerKo: p.partnerKo } : null }))];
+  }
 
-    // 1. 지난 시간(Day N-1) 복습 3문장
-    if (dayObj.day > 1) {
-      const prevDay = getDayObj(dayObj.day - 1);
-      prevDay.patterns.slice(0, 3).forEach((p, i) => {
-        queue.push({
-          phaseLabel: `1단계 · 지난 시간 복습 ${i + 1}/3`,
-          phaseType: "recall",
-          patternId: p.id,
-          promptKo: p.ko,
-          answerEs: esFor(p),
-          a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
-          tip: p.tip
-        });
-      });
+  // v19 이하: 이미 맞힌 표현은 '아는 것'으로 옮기고 일주일 뒤부터 하루 몇 개씩 복습
+  if (!state.memReady) {
+    Object.keys(state.learnedPatterns).forEach((id, i) => { state.mem[id] = { box: 3, due: dateAfter(7 + Math.floor(i / 3)), last: "", miss: 0 }; });
+    state.memReady = true;
+    saveState();
+  }
+
+  function isKnown(id) { return !!(state.mem[id] && state.mem[id].box > 0); }
+
+  function gradeMem(id, ok) {
+    if (!id) return;
+    const m = state.mem[id] || (state.mem[id] = { box: 0, due: "", last: "", miss: 0 });
+    const today = todayStr();
+    if (!ok) {
+      m.miss += 1;
+      m.box = m.box > 0 ? 1 : 0;
+      m.due = dateAfter(1);
+    } else if (m.box === 0) {
+      m.box = 1;
+      m.due = dateAfter(1);
+    } else if (m.last !== today) { // 하루에 한 단계만 올린다
+      m.box = Math.min(REVIEW_DAYS.length - 1, m.box + 1);
+      m.due = dateAfter(REVIEW_DAYS[m.box]);
     }
+    m.last = today;
+    if (m.box > 0) state.learnedPatterns[id] = true;
+    syncCourse();
+    saveState();
+  }
 
-    // 2. 레벨별 유용한 유튜브 시청
-    const dayVideo = pickVideoForDay(dayObj);
-    if (dayVideo) {
-      queue.push({
-        phaseLabel: "2단계 · 레벨별 유튜브 시청",
-        phaseType: "video",
-        video: dayVideo
-      });
-    }
-
-    // 3. 레벨별 유용한 표현 연습 (핵심 4패턴 따라 말하기 → 외워 말하기 → 실전 4턴 대화)
-    dayObj.patterns.forEach((p, i) => {
-      queue.push({
-        phaseLabel: `3단계 · 표현 ${i + 1}/4 따라 말하기`,
-        phaseType: "repeat",
-        patternId: p.id,
-        promptKo: p.ko,
-        answerEs: esFor(p),
-        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
-        tip: p.tip
-      });
-      queue.push({
-        phaseLabel: `3단계 · 표현 ${i + 1}/4 외워 말하기`,
-        phaseType: "recall",
-        patternId: p.id,
-        promptKo: p.ko,
-        answerEs: esFor(p),
-        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
-        tip: p.tip
-      });
+  function syncCourse() {
+    DATA.days.forEach((d) => {
+      if (!state.completedDays[d.day] && d.patterns.every((p) => isKnown(p.id))) state.completedDays[d.day] = todayStr();
     });
+    const next = DATA.days.find((d) => d.patterns.some((p) => !isKnown(p.id)));
+    state.currentDay = next ? next.day : DATA.days.length;
+    return !!next;
+  }
 
-    dayObj.dialogue.forEach((d, i) => {
-      const p = dayObj.patterns[d.patternIdx] || dayObj.patterns[0];
-      queue.push({
-        phaseLabel: `3단계 · 실전 대화 ${i + 1}/4`,
-        phaseType: "dialogue",
-        patternId: p.id,
-        partnerRole: dayObj.theme,
-        partnerEs: d.partnerEs,
-        partnerKo: d.partnerKo,
-        promptKo: p.ko,
-        answerEs: esFor(p),
-        a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [],
-        tip: p.tip
-      });
-    });
+  function pickVideo() {
+    const videos = DATA.videos || [];
+    const fits = videos.filter((v) => Array.isArray(v.levels) && v.levels.includes(state.level));
+    const pool = fits.length ? fits : videos;
+    return pool.find((v) => !state.watchedVideos[v.id]) || pool[state.lessonCount % pool.length] || null;
+  }
 
-    // 4. 오늘 핵심 단어 연습 (4단어: 말하기 또는 4지선다)
-    const allVocabPool = DATA.days.flatMap((d) => (d.vocab || []).map((v) => v.es));
-    (dayObj.vocab || []).forEach((v, i) => {
-      const distractors = allVocabPool.filter((x) => normalizeEs(x) !== normalizeEs(v.es));
-      const pickedDist = [];
-      while (pickedDist.length < 3 && distractors.length) {
-        const r = Math.floor(Math.random() * distractors.length);
-        const w = distractors.splice(r, 1)[0];
-        if (!pickedDist.includes(w)) pickedDist.push(w);
-      }
-      const choices = [v.es, ...pickedDist];
-      for (let j = choices.length - 1; j > 0; j--) {
-        const k = Math.floor(Math.random() * (j + 1));
-        [choices[j], choices[k]] = [choices[k], choices[j]];
-      }
-      queue.push({
-        phaseLabel: `4단계 · 핵심 단어 ${i + 1}/${dayObj.vocab.length}`,
-        phaseType: "vocab",
-        promptKo: v.ko,
-        answerEs: v.es,
-        choices,
-        alts: [],
-        tip: v.tip || ""
-      });
-    });
+  /* 오늘 레슨 구성: 복습할 때가 된 표현 + 아직 모르는 표현만 (모자라면 다음 Day에서 당겨 온다) */
+  function planLesson() {
+    const inCourse = syncCourse();
+    const today = todayStr();
+    const every = allPatterns();
+    // 맞춤 레슨에서 틀린 채 끝난 표현도 다시 새 표현으로 넣는다
+    const missed = every.filter((x) => !x.day && state.mem[x.p.id] && !isKnown(x.p.id));
+    const news = [...missed, ...every.filter((x) => x.day && !isKnown(x.p.id))].slice(0, NEW_PER_LESSON);
+    const known = every.filter((x) => isKnown(x.p.id));
+    const weakFirst = (x, y) => {
+      const a = state.mem[x.p.id], b = state.mem[y.p.id];
+      return b.miss / (b.box + 1) - a.miss / (a.box + 1) || a.box - b.box || (a.due < b.due ? -1 : 1);
+    };
+    let reviews = known.filter((x) => state.mem[x.p.id].due <= today).sort(weakFirst);
+    if (!news.length && !reviews.length) reviews = known.sort(weakFirst);
+    return { inCourse, news, reviews: reviews.slice(0, news.length ? REVIEW_PER_LESSON : 8), day: getDayObj(state.currentDay), video: pickVideo() };
+  }
 
+  function turnItem(p, phaseType, phaseLabel, extra) {
+    return { phaseType, phaseLabel, patternId: p.id, promptKo: p.ko, answerEs: esFor(p), a1: p.a1, a2: p.a2, b1: p.b1, alts: p.alts || [], tip: p.tip || "", ...extra };
+  }
+
+  function newPatternItems(x) {
+    const say = x.partner
+      ? turnItem(x.p, "dialogue", "3단계 · 실전 대화", { partnerRole: x.day ? x.day.theme : "상대방", partnerEs: x.partner.partnerEs, partnerKo: x.partner.partnerKo })
+      : turnItem(x.p, "recall", "3단계 · 외워 말하기");
+    return { listen: turnItem(x.p, "repeat", "3단계 · 새 표현 따라 말하기"), say };
+  }
+
+  function shuffled(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+
+  function buildQueue({ reviews, news, video, vocab }) {
+    const queue = reviews.map((x) => turnItem(x.p, "recall", "1단계 · 복습"));
+    if (video) queue.push({ phaseLabel: "2단계 · 레벨별 유튜브 시청", phaseType: "video", video });
+    const pairs = news.map(newPatternItems);
+    pairs.forEach((i) => queue.push(i.listen));
+    pairs.forEach((i) => queue.push(i.say));
+    const pool = [...new Set(DATA.days.flatMap((d) => (d.vocab || []).map((v) => v.es)))];
+    vocab.forEach((v) => queue.push({
+      phaseLabel: "4단계 · 핵심 단어", phaseType: "vocab", promptKo: v.ko, answerEs: v.es, alts: [], tip: v.tip || "",
+      choices: shuffled([v.es, ...shuffled(pool.filter((x) => normalizeEs(x) !== normalizeEs(v.es))).slice(0, 3)])
+    }));
     return queue;
   }
 
-  function startDayLesson(dayNum, resumeIdx = 0) {
-    const dayObj = getDayObj(dayNum);
-    session.kind = "day";
-    session.dayObj = dayObj;
-    session.items = buildDayQueue(dayObj);
-    session.idx = Math.min(resumeIdx, session.items.length - 1);
-    session.answered = false;
-    session.earnedXp = 0;
+  function pickVocab(news) {
+    const days = [...new Set(news.map((x) => x.day).filter(Boolean))];
+    const fresh = [...days, ...DATA.days].flatMap((d) => d.vocab || []).filter((v) => !state.knownVocab[normalizeEs(v.es)]);
+    return fresh.filter((v, i) => fresh.findIndex((w) => normalizeEs(w.es) === normalizeEs(v.es)) === i).slice(0, 4);
+  }
 
+  function lessonName(d) { return d.day ? `Day ${d.day}` : "🎯 맞춤"; }
+
+  function showLesson(dayObj, items, idx, patterns) {
+    Object.assign(session, { kind: "day", dayObj, items, idx, patterns, answered: false, earnedXp: 0 });
     showView("playView");
-    $("turnArea").classList.remove("hidden");
-    $("videoStageArea").classList.add("hidden");
-    $("freeTalkArea").classList.add("hidden");
     renderTurn();
+  }
+
+  function startLesson() {
+    const plan = planLesson();
+    if (!plan.news.length && !plan.reviews.length) return;
+    const focus = [...plan.news, ...plan.reviews].map((x) => x.p);
+    showLesson(plan.day, buildQueue({ ...plan, vocab: pickVocab(plan.news) }), 0, focus);
+  }
+
+  // 코스 탭에서 고른 Day는 그대로 다시 연습
+  function startDayLesson(dayNum) {
+    const d = getDayObj(dayNum);
+    const news = allPatterns().filter((x) => x.day === d);
+    showLesson(d, buildQueue({ reviews: [], news, video: null, vocab: d.vocab || [] }), 0, d.patterns);
+  }
+
+  function resumable() {
+    const s = savedProgress;
+    return s && s.date === todayStr() && s.level === state.level && Array.isArray(s.items) && s.idx > 0 ? s : null;
+  }
+
+  function resumeLesson() {
+    const s = resumable();
+    if (s) showLesson(s.dayObj, s.items, s.idx, s.patterns);
+  }
+
+  function saveLesson() {
+    saveProgress({ date: todayStr(), level: state.level, dayObj: session.dayObj, items: session.items, idx: session.idx, patterns: session.patterns });
+  }
+
+  // 틀린 표현은 같은 레슨 뒤쪽에서 한 번 더 확인
+  function requeue(item) {
+    if (session.kind !== "day" || !item.patternId || item.requeued || item.phaseType === "repeat") return;
+    let at = session.idx + 1;
+    session.items.forEach((x, i) => { if (x.patternId && i >= at) at = i + 1; });
+    item.requeued = true;
+    session.items.splice(at, 0, { ...item, phaseType: "recall", phaseLabel: "🔁 틀린 표현 다시 확인", requeued: true });
+  }
+
+  // '이미 알아요': 이 표현을 빼고 아직 모르는 표현으로 바꾼다
+  function markKnown() {
+    const item = currentTurnItem();
+    if (!item || session.kind !== "day" || session.answered) return;
+    cancelAutoAdvance();
+    stopVoice(false);
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    if (item.phaseType === "vocab") {
+      state.knownVocab[normalizeEs(item.answerEs)] = true;
+      session.items.splice(session.idx, 1);
+    } else {
+      const id = item.patternId;
+      state.mem[id] = { box: 4, due: dateAfter(REVIEW_DAYS[4]), last: todayStr(), miss: 0 };
+      state.learnedPatterns[id] = true;
+      syncCourse();
+      const sayAt = session.items.findIndex((x, i) => i > session.idx && x.patternId === id && x.phaseType !== "repeat");
+      const used = new Set(session.items.map((x) => x.patternId));
+      const swap = item.phaseType === "repeat" && session.dayObj.day
+        ? allPatterns().find((x) => x.day && !isKnown(x.p.id) && !used.has(x.p.id)) : null;
+      session.patterns = session.patterns.filter((p) => p.id !== id);
+      if (swap) {
+        const n = newPatternItems(swap);
+        session.items[session.idx] = n.listen;
+        if (sayAt !== -1) session.items[sayAt] = n.say; else session.items.push(n.say);
+        session.patterns.push(swap.p);
+      } else {
+        session.items = session.items.filter((x, i) => i < session.idx || x.patternId !== id);
+      }
+    }
+    saveState();
+    renderTurn();
+  }
+
+  /* 최근 20문제 정답률로 난이도 변경 제안 (자동으로 바꾸지는 않는다) */
+  const LEVEL_ORDER = ["a1", "a2", "b1"];
+  function recordResult(item, ok) {
+    if (item.phaseType !== "recall" && item.phaseType !== "dialogue") return;
+    state.recent = [...state.recent, ok ? 1 : 0].slice(-20);
+  }
+  function levelAdvice() {
+    const n = state.recent.length;
+    if (n < 12) return null;
+    const hits = state.recent.reduce((a, b) => a + b, 0);
+    const at = LEVEL_ORDER.indexOf(state.level);
+    if (hits / n >= 0.9 && at < 2) return { to: LEVEL_ORDER[at + 1], text: `최근 ${n}문제 중 ${hits}개를 맞혔어요. 한 단계 올려 볼까요?` };
+    if (hits / n <= 0.45 && at > 0) return { to: LEVEL_ORDER[at - 1], text: `최근 ${n}문제 중 ${hits}개를 맞혔어요. 조금 쉽게 해 볼까요?` };
+    return null;
+  }
+  function setLevel(level) {
+    if (level === state.level) return;
+    state.level = level;
+    state.recent = [];
+    saveState();
+    renderHome();
+  }
+
+  /* ----- AI 맞춤 레슨: 관심 주제 + 약한 표현 + 이미 아는 표현을 반영해 매번 새로 만든다 ----- */
+  const TOPICS = ["알아서 추천", "여행", "식당·카페", "친구와 수다", "직장·일", "쇼핑", "건강", "취미"];
+  let makingLesson = false;
+
+  function renderTopics() {
+    const box = $("topicChips");
+    box.innerHTML = "";
+    TOPICS.forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mode-pill" + (state.topic === t ? " on" : "");
+      b.textContent = t;
+      b.addEventListener("click", () => { state.topic = t; $("topicInput").value = ""; saveState(); renderTopics(); });
+      box.appendChild(b);
+    });
+  }
+
+  function parseCustomLesson(raw) {
+    const str = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+    const seen = new Set(allPatterns().flatMap((x) => [x.p.a1, x.p.a2, x.p.b1]).filter(Boolean).map(normalizeEs));
+    const stamp = Date.now().toString(36);
+    const patterns = [];
+    (Array.isArray(raw.patterns) ? raw.patterns : []).forEach((x) => {
+      const es = str(x && x.es, 140), ko = str(x && x.ko, 140), key = normalizeEs(es);
+      if (!key || !ko || seen.has(key) || patterns.length >= NEW_PER_LESSON) return;
+      seen.add(key);
+      patterns.push({
+        id: `c-${stamp}-${patterns.length}`, ko, a1: es, level: state.level, tip: str(x.tip, 120),
+        alts: (Array.isArray(x.alts) ? x.alts : []).map((a) => str(a, 140)).filter(Boolean).slice(0, 3),
+        partnerEs: str(x.partnerEs, 140), partnerKo: str(x.partnerKo, 140)
+      });
+    });
+    if (patterns.length < 3) throw new Error("새 표현이 충분히 나오지 않음");
+    const vocab = (Array.isArray(raw.vocab) ? raw.vocab : []).map((v) => ({ es: str(v && v.es, 40), ko: str(v && v.ko, 60) })).filter((v) => normalizeEs(v.es) && v.ko).slice(0, 4);
+    return {
+      patterns, vocab, title: str(raw.title, 30) || "나만의 표현",
+      openingEs: str(raw.openingEs, 160) || "¡Hola! ¿Qué tal?", openingKo: str(raw.openingKo, 160) || "안녕! 어떻게 지내?"
+    };
+  }
+
+  async function startCustomLesson() {
+    if (makingLesson) return;
+    if (!settings.apiKey) { setMsg("customMsg", "맞춤 레슨은 Gemini API 키가 필요해요. 설정 ⚙️에서 키를 입력해 주세요."); return; }
+    const topic = $("topicInput").value.trim().slice(0, 60) || state.topic;
+    const known = allPatterns().filter((x) => isKnown(x.p.id));
+    const weak = known.filter((x) => state.mem[x.p.id].miss > 0).sort((x, y) => state.mem[y.p.id].miss - state.mem[x.p.id].miss).slice(0, 6);
+    makingLesson = true;
+    $("customLessonBtn").disabled = true;
+    setMsg("customMsg", "✨ 내 학습 기록에 맞춰 새 표현을 만드는 중…");
+    try {
+      const prompt = `Create a short Spanish (Spain) speaking lesson for a Korean learner at level ${state.level.toUpperCase()}.
+Topic: ${topic === TOPICS[0] ? "you choose an everyday situation that differs from the recent topics" : topic}.
+Recent topics to avoid repeating: ${state.customTitles.join(", ") || "none"}.
+Sentences the learner already knows (do NOT repeat them or trivial variants): ${known.slice(-40).map((x) => esFor(x.p)).join(" | ") || "none"}.
+Sentences the learner finds hard (reuse their grammar or key words in NEW sentences where natural): ${weak.map((x) => esFor(x.p)).join(" | ") || "none"}.
+Make exactly 4 new, natural, reusable sentences the learner would say (A1: 3-6 words, A2: 5-9 words, B1: 8-14 words). For each give the line a partner says right before it, so the sentence is a fitting reply.
+Also give 4 useful words from the lesson and one opening line for a free chat on this topic. Korean must be natural.
+Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko":"","alts":["other correct way"],"tip":"1 short Korean tip","partnerEs":"","partnerKo":""}],"vocab":[{"es":"","ko":""}],"openingEs":"","openingKo":""}`;
+      const { parsed } = await callGemini(prompt, { timeoutMs: 30000, maxTokens: 8192 });
+      const L = parseCustomLesson(parsed);
+      L.patterns.forEach((p) => { state.customPatterns[p.id] = p; });
+      state.customTitles = [...state.customTitles, L.title].slice(-8);
+      saveState();
+      setMsg("customMsg", "");
+      // 만드는 동안 다른 화면으로 옮겼으면 끼어들지 않는다 (표현은 저장됨)
+      if ($("homeView").classList.contains("hidden")) return;
+      const ids = new Set(L.patterns.map((p) => p.id));
+      const news = allPatterns().filter((x) => ids.has(x.p.id));
+      const dayObj = { day: 0, icon: "🎯", title: L.title, theme: L.title, patterns: L.patterns, freeTalk: { openingEs: L.openingEs, openingKo: L.openingKo } };
+      showLesson(dayObj, buildQueue({ reviews: planLesson().reviews.slice(0, 2), news, video: null, vocab: L.vocab }), 0, L.patterns);
+    } catch (e) {
+      setMsg("customMsg", `맞춤 레슨을 만들지 못했어요 (${e.message}). 잠시 후 다시 눌러 주세요.`);
+    } finally {
+      makingLesson = false;
+      $("customLessonBtn").disabled = false;
+    }
   }
 
   function startWrongReview() {
@@ -912,6 +1097,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     session.items = state.wrongNotes.slice(0, 8).map((w, i) => ({
       phaseLabel: `📝 오답 복습 ${i + 1}/${Math.min(8, state.wrongNotes.length)}`,
       phaseType: w.partnerEs ? "dialogue" : "recall",
+      patternId: w.patternId || "",
       isReviewItem: true,
       partnerRole: "오답 복습",
       partnerEs: w.partnerEs || "",
@@ -945,11 +1131,11 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     }
 
     if (session.kind === "day" && session.dayObj) {
-      saveProgress({ day: session.dayObj.day, idx: session.idx, date: todayStr() });
+      saveLesson();
     }
 
     session.answered = false;
-    $("playStageTitle").textContent = session.dayObj ? `Day ${session.dayObj.day} · ${session.dayObj.title}` : "📝 오답 복습";
+    $("playStageTitle").textContent = session.dayObj ? `${lessonName(session.dayObj)} · ${session.dayObj.title}` : "📝 오답 복습";
     $("playStageSub").textContent = `${session.idx + 1} / ${session.items.length}`;
     $("playHearts").textContent = state.hearts;
     $("playProgressBar").style.width = ((session.idx / session.items.length) * 100) + "%";
@@ -974,6 +1160,8 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("turnArea").classList.remove("hidden");
 
     $("phaseBadge").textContent = item.phaseLabel;
+    $("knowBtn").classList.toggle("hidden", session.kind !== "day");
+    $("knowBtn").textContent = item.phaseType === "repeat" && session.dayObj.day ? "이미 알아요 · 바꾸기" : "이미 알아요";
     $("levelMiniBadge").textContent = DATA.levels[state.level].label;
 
     const isRepeat = item.phaseType === "repeat";
@@ -1105,10 +1293,11 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     session.earnedXp += xpGain;
     addXp(xpGain);
 
-    if (item.patternId) {
-      state.learnedPatterns[item.patternId] = true;
-      saveState();
-    }
+    // 듣고 따라 한 것만으로는 '아는 표현'이 아니다 — 외워 말하기·대화에서 통과해야 기록
+    if (item.phaseType !== "repeat") gradeMem(item.patternId, true);
+    if (item.phaseType === "vocab") state.knownVocab[normalizeEs(item.answerEs)] = true;
+    recordResult(item, true);
+    saveState();
     if (item.isReviewItem) {
       const k = normalizeEs(item.answerEs);
       state.wrongNotes = state.wrongNotes.filter((w) => normalizeEs(w.answerEs) !== k);
@@ -1129,10 +1318,14 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     state.hearts = Math.max(0, state.hearts - 1);
     $("playHearts").textContent = state.hearts;
 
+    if (item.phaseType !== "repeat") gradeMem(item.patternId, false);
+    recordResult(item, false);
+    requeue(item);
+
     const k = normalizeEs(item.answerEs);
     if (k && !state.wrongNotes.some((w) => normalizeEs(w.answerEs) === k)) {
       state.wrongNotes.unshift({
-        key: k, partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
+        key: k, patternId: item.patternId || "", partnerEs: item.partnerEs || "", partnerKo: item.partnerKo || "",
         promptKo: item.promptKo || "", answerEs: item.answerEs, alts: item.alts || [], tip: item.tip || ""
       });
     }
@@ -1160,6 +1353,8 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   /* ---------------- 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴) ---------------- */
   function startFreeTalk(dayObj, fromDayLesson) {
     const targetDay = dayObj || getDayObj(state.currentDay);
+    if (fromDayLesson) saveLesson();
+    else session.patterns = planLesson().news.map((x) => x.p);
     session.kind = fromDayLesson ? "day" : "freetalk";
     session.dayObj = targetDay;
     session.ftTurn = 1;
@@ -1171,13 +1366,13 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     $("videoStageArea").classList.add("hidden");
     $("freeTalkArea").classList.remove("hidden");
     $("ftFinishBtn").classList.add("hidden");
-    $("playStageTitle").textContent = `Day ${targetDay.day} · 5단계 AI 자유 대화`;
+    $("playStageTitle").textContent = fromDayLesson ? `${lessonName(targetDay)} · 5단계 AI 자유 대화` : "AI 자유 대화";
     $("playStageSub").textContent = "1 / 5";
     $("playProgressBar").style.width = "88%";
     $("ftTopicLabel").textContent = `${targetDay.icon} ${targetDay.title}`;
     $("ftAiStatus").textContent = settings.apiKey ? `✨ ${savedModel("smart") || "Gemini AI"}` : "⚠️ 오프라인";
     $("ftTurnCounter").textContent = "1 / 5";
-    $("ftMissionBox").textContent = "🎯 미션: " + targetDay.freeTalk.missionKo;
+    $("ftMissionBox").textContent = session.patterns.length ? "🎯 써 볼 표현: " + session.patterns.slice(0, 4).map(esFor).join(" / ") : "🎯 배운 표현으로 자유롭게 말해 보세요";
     $("ftInput").value = "";
     $("chatLog").innerHTML = "";
 
@@ -1247,23 +1442,18 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function finishSession() {
     const isDay = session.kind === "day" && session.dayObj;
     if (isDay) {
-      const d = session.dayObj.day;
-      state.completedDays[d] = todayStr();
-      session.dayObj.patterns.forEach((p) => { state.learnedPatterns[p.id] = true; });
       state.stars += 3;
-      // 완료한 Day 다음 날로 자동 진급!
-      if (state.currentDay <= d) {
-        state.currentDay = d < DATA.days.length ? d + 1 : 1;
-      }
+      state.lessonCount += 1;
+      syncCourse();
       saveState();
       saveProgress(null);
     }
 
     showView("summaryView");
     const totalLearned = Object.keys(state.learnedPatterns).length;
-    $("summaryTitle").textContent = isDay ? `Day ${session.dayObj.day} 완료!` : "연습 완료!";
+    $("summaryTitle").textContent = isDay ? (session.dayObj.day ? "오늘 레슨 완료!" : `${session.dayObj.title} 완료!`) : "연습 완료!";
     $("summaryDesc").textContent = isDay
-      ? `다음 레슨은 Day ${state.currentDay} (${getDayObj(state.currentDay).title})로 자동 이어집니다.`
+      ? lessonOutcome()
       : "잘하셨어요! 꾸준히 말할수록 입이 트입니다.";
     $("sumXp").textContent = "+" + session.earnedXp;
     $("sumStars").textContent = isDay ? "+3" : "+1";
@@ -1273,7 +1463,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
     const recap = $("learnedRecapList");
     recap.innerHTML = "";
     if (isDay) {
-      session.dayObj.patterns.forEach((p) => {
+      session.patterns.forEach((p) => {
         const row = document.createElement("div");
         row.className = "recap-item";
         row.innerHTML = `<b>${escapeHtml(esFor(p))}</b><span>${escapeHtml(p.ko)}</span>`;
@@ -1282,12 +1472,18 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
         recap.appendChild(row);
       });
       recap.classList.remove("hidden");
-      $("summaryNextBtn").textContent = `Day ${state.currentDay} 바로 이어하기 →`;
-      $("summaryNextBtn").classList.remove("hidden");
+      $("summaryNextBtn").textContent = "새 표현으로 이어하기 →";
+      $("summaryNextBtn").classList.toggle("hidden", !planLesson().news.length);
     } else {
       recap.classList.add("hidden");
       $("summaryNextBtn").classList.add("hidden");
     }
+  }
+
+  function lessonOutcome() {
+    const again = session.patterns.filter((p) => !isKnown(p.id) || state.mem[p.id].due <= dateAfter(1)).length;
+    const next = planLesson().news[0];
+    return `${again ? `표현 ${again}개는 내일 다시 확인해요. ` : ""}${next ? `다음 새 표현은 “${next.p.ko}”부터예요.` : "코스 표현을 모두 익혔어요. 맞춤 레슨으로 이어 가세요!"}`;
   }
 
   /* ---------------- 홈 렌더링 ---------------- */
@@ -1317,26 +1513,36 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
       ? `✨ Gemini AI 연결됨 (${savedModel("smart") || "자동"})`
       : "어제에서 오늘로 이어지는 말하기 코스";
 
-    const curDay = getDayObj(state.currentDay);
-    const curVid = pickVideoForDay(curDay);
-    $("todayDayBadge").textContent = `DAY ${curDay.day} · ${DATA.levels[state.level].label}`;
-    $("todayDayTitle").textContent = `${curDay.icon} ${curDay.title}`;
-    $("todayDayGoal").textContent = curDay.goalKo;
-    $("arcReviewSub").textContent = curDay.day > 1 ? `Day ${curDay.day - 1} 핵심 3문장` : "Day 1은 영상부터!";
-    $("arcVideoSub").textContent = curVid ? `${curVid.langTag} · ${curVid.duration}` : "3분 워밍업";
-    $("arcPatternSub").textContent = `핵심 4문장 + 실전 대화 (${DATA.levels[state.level].label})`;
-    $("todayDayEta").textContent = curDay.day > 1 ? "약 12분" : "약 10분";
+    const plan = planLesson();
+    const resume = resumable();
+    const curDay = plan.day;
+    const hasLesson = plan.news.length + plan.reviews.length > 0;
+    $("todayDayBadge").textContent = `${plan.news.length ? `DAY ${curDay.day}` : "복습"} · ${DATA.levels[state.level].label}`;
+    $("todayDayTitle").textContent = plan.news.length ? `${curDay.icon} ${curDay.title}` : "🔁 약한 표현 다지기";
+    $("todayDayGoal").textContent = `복습 ${plan.reviews.length}개 · 새 표현 ${plan.news.length}개로 오늘 레슨을 짰어요`;
+    $("todayPreview").innerHTML = plan.news.map((x) => `<li>${escapeHtml(x.p.ko)}</li>`).join("");
+    $("arcReviewSub").textContent = plan.reviews.length ? `잊을 때가 된 표현 ${plan.reviews.length}개` : "오늘은 없음";
+    $("arcVideoSub").textContent = plan.video ? `${plan.video.langTag} · ${plan.video.duration}` : "";
+    $("arcPatternSub").textContent = plan.news.length ? `새 표현 ${plan.news.length}개 + 대화` : "오늘은 없음";
+    $("todayDayEta").textContent = `약 ${Math.round(6 + plan.reviews.length * 0.5 + plan.news.length)}분`;
+    $("startDayBtn").textContent = resume ? `▶️ ${resume.dayObj.title} 이어하기` : "🎙️ 오늘 레슨 시작하기";
+    $("startDayBtn").disabled = !resume && !hasLesson;
+    $("restartDayBtn").classList.toggle("hidden", !resume);
 
-    const canResume = savedProgress && savedProgress.day === curDay.day && savedProgress.idx > 0;
-    $("startDayBtn").textContent = canResume ? `▶️ Day ${curDay.day} 이어하기` : `🎙️ Day ${curDay.day} 시작하기`;
-    $("restartDayBtn").classList.toggle("hidden", !canResume);
-
-    $("todayShadowTitle").textContent = curVid ? curVid.title : "";
-    $("todayShadowBtn").classList.toggle("hidden", !curVid);
+    const advice = levelAdvice();
+    $("levelAdvice").classList.toggle("hidden", !advice);
+    if (advice) {
+      $("levelAdviceText").textContent = advice.text;
+      $("levelAdviceYes").textContent = `${DATA.levels[advice.to].label}로 바꾸기`;
+      $("levelAdviceYes").dataset.to = advice.to;
+    }
+    renderTopics();
+    $("todayShadowTitle").textContent = plan.video ? plan.video.title : "";
+    $("todayShadowBtn").classList.toggle("hidden", !plan.video);
 
     // 14일 로드맵
     const doneCount = DATA.days.filter((d) => state.completedDays[d.day]).length;
-    $("courseProgressText").textContent = `${DATA.days.length}일 중 ${doneCount}일 완료 · 완료하면 다음 Day로 이어집니다`;
+    $("courseProgressText").textContent = `${DATA.days.length}일 중 ${doneCount}일 완료 · 표현 4개를 모두 외워 말하면 완료돼요`;
     $("courseBar").style.width = (doneCount / DATA.days.length) * 100 + "%";
     const list = $("roadmapList");
     list.innerHTML = "";
@@ -1351,8 +1557,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
         <span class="link-body"><small>DAY ${d.day}${isCur ? " · 오늘" : ""}</small><strong>${escapeHtml(d.title)}</strong><em>${escapeHtml(d.goalKo)}</em></span>
         <span class="link-go">${done ? "✅" : "→"}</span>`;
       node.addEventListener("click", () => {
-        const idx = savedProgress && savedProgress.day === d.day ? savedProgress.idx || 0 : 0;
-        startDayLesson(d.day, idx);
+        startDayLesson(d.day);
       });
       list.appendChild(node);
     });
@@ -1365,7 +1570,7 @@ Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","rep
   function renderLearnedList() {
     const box = $("learnedList");
     box.innerHTML = "";
-    const learned = DATA.days.flatMap((d) => d.patterns).filter((p) => state.learnedPatterns[p.id]);
+    const learned = allPatterns().map((x) => x.p).filter((p) => state.learnedPatterns[p.id]).reverse();
     if (!learned.length) {
       box.innerHTML = '<p class="sh-help">레슨에서 맞힌 문장이 여기에 모입니다.</p>';
       return;
@@ -2013,31 +2218,32 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
   function bindEvents() {
     document.querySelectorAll("#levelBar .level-chip").forEach((b) => {
       b.addEventListener("click", () => {
-        state.level = b.getAttribute("data-level") || "a1";
-        saveState();
-        renderHome();
+        setLevel(b.getAttribute("data-level") || "a1");
       });
     });
 
     $("startDayBtn").addEventListener("click", () => {
-      const idx = savedProgress && savedProgress.day === state.currentDay ? (savedProgress.idx || 0) : 0;
-      startDayLesson(state.currentDay, idx);
+      if (resumable()) resumeLesson(); else startLesson();
     });
     $("restartDayBtn").addEventListener("click", () => {
       saveProgress(null);
-      startDayLesson(state.currentDay, 0);
+      startLesson();
     });
+    $("knowBtn").addEventListener("click", markKnown);
+    $("customLessonBtn").addEventListener("click", startCustomLesson);
+    $("levelAdviceYes").addEventListener("click", (e) => setLevel(e.currentTarget.dataset.to));
+    $("levelAdviceNo").addEventListener("click", () => { state.recent = []; saveState(); renderHome(); });
 
     $("quickReviewBtn").addEventListener("click", () => startWrongReview());
     $("quickFreeBtn").addEventListener("click", () => startFreeTalk(getDayObj(state.currentDay), false));
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
-    $("todayShadowBtn").addEventListener("click", () => openShadow(pickVideoForDay(getDayObj(state.currentDay))));
-    $("summaryShadowBtn").addEventListener("click", () => openShadow(pickVideoForDay(session.dayObj)));
+    $("todayShadowBtn").addEventListener("click", () => openShadow(pickVideo()));
+    $("summaryShadowBtn").addEventListener("click", () => openShadow((session.items.find((x) => x.video) || {}).video || pickVideo()));
     bindShadowEvents();
 
     $("backHomeBtn").addEventListener("click", () => showView("homeView"));
     $("summaryHomeBtn").addEventListener("click", () => showView("homeView"));
-    $("summaryNextBtn").addEventListener("click", () => startDayLesson(state.currentDay, 0));
+    $("summaryNextBtn").addEventListener("click", () => startLesson());
 
     $("autoTtsToggle").addEventListener("click", () => {
       settings.autoPlayPartner = !settings.autoPlayPartner;

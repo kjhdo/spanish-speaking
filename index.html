@@ -9,10 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="HablaLab">
-<link rel="manifest" href="manifest.json?v=19">
+<link rel="manifest" href="manifest.json?v=20">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=19">
+<link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body>
 
@@ -55,6 +55,14 @@
       </div>
     </div>
 
+    <div id="levelAdvice" class="sh-box hidden">
+      <p id="levelAdviceText" class="sh-help"></p>
+      <div class="setting-actions">
+        <button id="levelAdviceNo" class="ghost-btn compact" type="button">지금대로</button>
+        <button id="levelAdviceYes" class="primary-btn" type="button"></button>
+      </div>
+    </div>
+
     <!-- 오늘의 연결 레슨 카드 (자동으로 Day 1 → Day 2 → Day 3...) -->
     <article class="routine-card">
       <div class="routine-top">
@@ -65,6 +73,7 @@
         <span id="todayDayEta" class="eta-badge">약 8분</span>
       </div>
       <p id="todayDayGoal" class="day-goal"></p>
+      <ul id="todayPreview" class="today-preview"></ul>
 
       <div class="lesson-arc" id="lessonArc">
         <div class="arc-item" id="arcReview"><b>1. 🔁 지난 시간 복습</b> <span id="arcReviewSub">Day 1은 생략</span></div>
@@ -79,6 +88,16 @@
         <button id="restartDayBtn" class="ghost-btn hidden">처음부터</button>
       </div>
     </article>
+
+    <!-- AI 맞춤 레슨 -->
+    <section class="sh-box">
+      <h3>🎯 나만의 맞춤 레슨</h3>
+      <p class="sh-help">아는 표현은 빼고, 자주 틀린 표현은 살려서 매번 새 문장을 만들어요.</p>
+      <div id="topicChips" class="topic-chips"></div>
+      <input id="topicInput" class="line-input" type="text" maxlength="60" placeholder="직접 쓰기 — 예: 헬스장에서 말 걸기" autocomplete="off" aria-label="레슨 주제">
+      <button id="customLessonBtn" class="ghost-btn" type="button">✨ 새 표현으로 레슨 만들기</button>
+      <p id="customMsg" class="form-msg hidden" role="status"></p>
+    </section>
 
     <!-- 오늘 레슨과 이어지는 바로가기 -->
     <button id="todayShadowBtn" class="link-card" type="button">
@@ -245,6 +264,7 @@
         <div class="phase-ribbon">
           <span id="phaseBadge" class="pill-tag warm">✨ 오늘 패턴 1/4</span>
           <span id="levelMiniBadge" class="level-mini">🌱 입문 A1</span>
+          <button id="knowBtn" class="mini-chip" type="button">이미 알아요</button>
         </div>
 
         <!-- 상대 대사 말풍선 (실전 대화) -->
@@ -429,7 +449,7 @@
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
   <div class="modal-card">
     <div class="modal-head">
-      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v19</small></h3>
+      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v20</small></h3>
       <button id="closeSettingsBtn" class="icon-btn small" aria-label="닫기">✕</button>
     </div>
 
@@ -468,7 +488,7 @@
   </div>
 </div>
 
-<script src="data.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="data.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>
