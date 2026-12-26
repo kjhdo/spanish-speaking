@@ -1,4 +1,5 @@
-/* HablaLab 확장 표현 묶음 (직접 작성). 새 묶음은 배열 맨 뒤에 추가하고 added에 날짜를 적는다 → 최신 묶음부터 레슨에 나온다.
+/* HablaLab 확장 표현 묶음 (직접 작성). 새 묶음은 배열 맨 뒤에 추가하고 added에 날짜를 적는다 → 학습 길의 ‘생활 확장’ 구간에 최신 묶음부터 나온다.
+   읽기 지문은 선택: "read": {"es":"…","ko":"…","qs":[{"q":"…","options":["정답","오답","오답"]}]}. 없으면 단원 문장으로 읽기 문제를 만든다.
    추가한 뒤: node tools/check-packs.cjs && node tools/smoke.cjs */
 window.HABLA_DATA.packs = [
   {

@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <title>HablaLab — 스페인어 회화 코스</title>
-<meta name="description" content="어제 배운 문장을 복습하고 오늘의 핵심 4패턴으로 바로 말하는 14일 연결형 스페인어 회화 앱">
+<meta name="description" content="단어·듣기·말하기·읽기·AI 대화를 하루 루틴으로 이어 가는 스페인어 회화 앱">
 <meta name="theme-color" content="#0d0f14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="HablaLab">
-<link rel="manifest" href="manifest.json?v=22">
+<link rel="manifest" href="manifest.json?v=23">
 <link rel="icon" href="icons/icon-192.png?v=2" type="image/png">
 <link rel="apple-touch-icon" href="icons/icon-192.png?v=2">
-<link rel="stylesheet" href="styles.css?v=22">
+<link rel="stylesheet" href="styles.css?v=23">
 </head>
 <body>
 
@@ -20,123 +20,71 @@
   <!-- ============ 홈 ============ -->
   <section id="homeView" class="view home-view">
     <header class="app-head">
-      <div class="brand">
-        <img class="brand-icon" src="icons/icon-192.png?v=2" alt="HablaLab">
-        <div>
-          <h1>HablaLab</h1>
-          <p id="aiModeBadge">어제에서 오늘로 이어지는 말하기 코스</p>
-        </div>
+      <div class="top-stats">
+        <span class="ts flame" title="연속 학습">🔥<b id="statStreak">0</b></span>
+        <span class="ts" title="별">⭐<b id="statStars">0</b></span>
+        <span class="ts" title="하트">❤️<b id="statHearts">5</b></span>
       </div>
       <button id="openSettingsBtn" class="icon-btn" aria-label="설정">⚙️</button>
     </header>
 
+    <!-- 학습 탭: 연속 기록 · 오늘의 루틴 · 학습 길 -->
     <div id="tabToday" class="tab-panel">
-    <!-- 내 수준 선택 (1탭 즉시 변경) -->
-    <div class="level-bar" id="levelBar" role="group" aria-label="난이도 선택">
-      <button class="level-chip on" data-level="a1" type="button">🌱 입문 A1</button>
-      <button class="level-chip" data-level="a2" type="button">🌿 초급 A2</button>
-      <button class="level-chip" data-level="b1" type="button">🌳 중급 B1</button>
-    </div>
+      <button id="streakHero" class="streak-hero" type="button" aria-label="연속 기록 자세히 보기">
+        <span class="hero-top">
+          <span id="heroFace" class="face"></span>
+          <span class="hero-num"><b id="heroStreak">0</b><small>일 연속</small></span>
+        </span>
+        <span id="heroMsg" class="hero-msg"></span>
+        <span id="heroWeek" class="week"></span>
+      </button>
 
-    <div class="stats-grid">
-      <div class="stat-pill"><span class="stat-ico">🔥</span><b id="statStreak">0</b><small>연속</small></div>
-      <div class="stat-pill"><span class="stat-ico">🗣️</span><b id="statLearned">0</b><small>배운 문장</small></div>
-      <div class="stat-pill"><span class="stat-ico">⭐</span><b id="statStars">0</b><small>별</small></div>
-      <div class="stat-pill"><span class="stat-ico">❤️</span><b id="statHearts">5</b><small>하트</small></div>
-    </div>
-
-    <div class="goal-card">
-      <div class="goal-head">
-        <span>오늘 목표</span>
-        <strong><span id="statTodayXp">0</span> / 150 XP</strong>
+      <div id="introCard" class="sh-box hidden">
+        <h3>학습 길이 새로 열렸어요</h3>
+        <p class="sh-help">입문부터 한 단원씩, 단어·듣기·말하기·읽기·AI 대화를 짧은 레슨으로 이어 가요. 지금까지의 연속 일수, XP, 오답 노트, 내 영상은 그대로예요. 이미 익힌 단원은 완료로 표시했어요.</p>
+        <button id="introOkBtn" class="ghost-btn" type="button">알겠어요</button>
       </div>
-      <div class="progress-track">
-        <div id="goalBar" class="progress-fill" style="width:0%"></div>
-      </div>
-    </div>
 
-    <div id="levelAdvice" class="sh-box hidden">
-      <p id="levelAdviceText" class="sh-help"></p>
-      <div class="setting-actions">
-        <button id="levelAdviceNo" class="ghost-btn compact" type="button">지금대로</button>
-        <button id="levelAdviceYes" class="primary-btn" type="button"></button>
-      </div>
-    </div>
+      <button id="bonusCard" class="bonus-card hidden" type="button"></button>
 
-    <!-- 오늘의 연결 레슨 카드 (자동으로 Day 1 → Day 2 → Day 3...) -->
-    <article class="routine-card">
-      <div class="routine-top">
-        <div>
-          <span class="pill-tag" id="todayDayBadge">DAY 1 · 오늘의 레슨</span>
-          <h2 id="todayDayTitle">☕ 카페 첫 주문</h2>
+      <article class="routine-card">
+        <div class="goal-head"><h2>오늘의 루틴</h2><strong id="routineCount"></strong></div>
+        <div class="progress-track"><div id="routineBar" class="progress-fill" style="width:0%"></div></div>
+        <div id="routineChips" class="routine-chips"></div>
+        <div class="next-line"><strong id="nextTitle"></strong><span id="nextSub"></span></div>
+        <div class="routine-actions">
+          <button id="startDayBtn" class="primary-btn" type="button"></button>
+          <button id="restartDayBtn" class="ghost-btn compact hidden" type="button">새로 하기</button>
         </div>
-        <span id="todayDayEta" class="eta-badge">약 8분</span>
+      </article>
+
+      <button id="todayVideoBtn" class="link-card" type="button">
+        <span class="link-ico">🎬</span>
+        <span class="link-body"><small id="todayVideoTag"></small><strong id="todayVideoTitle"></strong></span>
+        <span class="link-go">→</span>
+      </button>
+
+      <div id="levelAdvice" class="sh-box hidden">
+        <p id="levelAdviceText" class="sh-help"></p>
+        <div class="setting-actions">
+          <button id="levelAdviceNo" class="ghost-btn compact" type="button">지금대로</button>
+          <button id="levelAdviceYes" class="primary-btn" type="button"></button>
+        </div>
       </div>
-      <p id="todayDayGoal" class="day-goal"></p>
-      <ul id="todayPreview" class="today-preview"></ul>
 
-      <div class="lesson-arc" id="lessonArc">
-        <div class="arc-item" id="arcReview"><b>1. 🔁 지난 시간 복습</b> <span id="arcReviewSub">Day 1은 생략</span></div>
-        <div class="arc-item"><b>2. 📺 레벨별 유튜브 시청</b> <span id="arcVideoSub">3분 워밍업 영상</span></div>
-        <div class="arc-item"><b>3. ✨ 레벨별 표현 연습</b> <span id="arcPatternSub">핵심 4문장 + 실전 대화</span></div>
-        <div class="arc-item"><b>4. 🔤 핵심 단어 연습</b> <span>오늘 단어 4개 말하기·퀴즈</span></div>
-        <div class="arc-item"><b>5. 💬 AI 자유 대화</b> <span>5턴 (오늘 표현 써보기)</span></div>
-      </div>
-
-      <div class="routine-actions">
-        <button id="startDayBtn" class="primary-btn">🎙️ Day 1 시작하기</button>
-        <button id="restartDayBtn" class="ghost-btn hidden">처음부터</button>
-      </div>
-    </article>
-
-    <!-- AI 맞춤 레슨 -->
-    <section class="sh-box">
-      <h3>🎯 나만의 맞춤 레슨</h3>
-      <p class="sh-help">아는 표현은 빼고, 자주 틀린 표현은 살려서 매번 새 문장을 만들어요.</p>
-      <div id="topicChips" class="topic-chips"></div>
-      <input id="topicInput" class="line-input" type="text" maxlength="60" placeholder="직접 쓰기 — 예: 헬스장에서 말 걸기" autocomplete="off" aria-label="레슨 주제">
-      <button id="customLessonBtn" class="ghost-btn" type="button">✨ 새 표현으로 레슨 만들기</button>
-      <p id="customMsg" class="form-msg hidden" role="status"></p>
-    </section>
-
-    <!-- P0: 자막 숨김 실전 음성 회화 모드 바로가기 -->
-    <button id="todayBlindVoiceBtn" class="link-card blind-cta" type="button">
-      <span class="link-ico">🎧</span>
-      <span class="link-body">
-        <small>P0 실전 훈련 · 자막 숨김 ON</small>
-        <strong>자막 없이 듣고 바로 말하는 음성 회화</strong>
-        <em id="dailyCourseMini" class="blind-sub">일상 회화 14일 코스 연계 · 5턴 실전 대화</em>
-      </span>
-      <span class="link-go">→</span>
-    </button>
-
-    <!-- 오늘 레슨과 이어지는 바로가기 -->
-    <button id="todayShadowBtn" class="link-card" type="button">
-      <span class="link-ico">🎬</span>
-      <span class="link-body"><small>오늘 영상으로 쉐도잉</small><strong id="todayShadowTitle"></strong></span>
-      <span class="link-go">→</span>
-    </button>
-    </div>
-
-    <!-- 코스 탭: 일상 회화 14일 코스 + 여행 14일 + 확장 -->
-    <div id="tabCourse" class="tab-panel hidden">
-      <div class="tab-title">
-        <h2>일상 회화 14일 코스</h2>
-        <p id="dailyProgressText"></p>
-      </div>
-      <div class="progress-track"><div id="dailyCourseBar" class="progress-fill" style="width:0%"></div></div>
-      <div class="tab-title" style="margin-top:12px">
-        <p id="courseProgressText"></p>
-      </div>
-      <div class="progress-track"><div id="courseBar" class="progress-fill" style="width:0%"></div></div>
-      <div id="roadmapList" class="roadmap-list"></div>
+      <div id="pathList" class="path-list"></div>
     </div>
 
     <!-- 쉐도잉 탭: 영상 목록 -->
     <div id="tabShadow" class="tab-panel hidden">
       <div class="tab-title">
-        <h2>유튜브 쉐도잉</h2>
-        <p>영상을 듣고, 쓸 만한 표현을 구간으로 저장해 반복해서 따라 말하세요.</p>
+        <h2>추천 영상</h2>
+        <p>레벨에 맞는 영상을 보고, 마음에 드는 문장은 구간으로 저장해 따라 말하세요.</p>
+      </div>
+      <div class="level-bar" role="group" aria-label="영상 레벨">
+        <button class="level-chip" data-vlevel="a1" type="button">🌱 입문 A1</button>
+        <button class="level-chip" data-vlevel="a2" type="button">🌿 초급 A2</button>
+        <button class="level-chip" data-vlevel="b1" type="button">🌳 중급 B1</button>
       </div>
       <div class="add-video-row">
         <input id="addVideoInput" class="line-input" type="url" placeholder="내 유튜브 링크 추가" autocomplete="off" aria-label="유튜브 링크">
@@ -146,34 +94,59 @@
       <div id="videoList" class="video-list"></div>
     </div>
 
-    <!-- 연습 탭: 오답 · 자유 대화 · 배운 문장 -->
+    <!-- 연습 탭: 복습 · 자유 대화 · 맞춤 레슨 -->
     <div id="tabPractice" class="tab-panel hidden">
-      <div class="tab-title"><h2>연습</h2></div>
+      <div class="tab-title"><h2>연습</h2><p>복습을 마치면 하트가 가득 차요.</p></div>
       <div class="quick-row two">
-        <button id="quickBlindBtn" class="quick-btn blind-quick" type="button">
-          <span>🎧 자막 숨김 음성 회화</span>
-          <b>실전 5턴</b>
-        </button>
-        <button id="quickReviewBtn" class="quick-btn" type="button">
-          <span>📝 오답 복습</span>
-          <b id="quickReviewCount">0문장</b>
-        </button>
+        <button id="dueReviewBtn" class="quick-btn" type="button"><span>🔁 기억 복습</span><b id="dueReviewCount">0문장</b></button>
+        <button id="quickReviewBtn" class="quick-btn" type="button"><span>📝 오답 복습</span><b id="quickReviewCount">0문장</b></button>
+        <button id="quickFreeBtn" class="quick-btn" type="button"><span>💬 AI 자유 대화</span><b>자막 보기</b></button>
+        <button id="quickBlindBtn" class="quick-btn blind-quick" type="button"><span>🎧 AI 음성 회화</span><b>자막 숨김</b></button>
       </div>
-      <div class="quick-row" style="margin-top:8px">
-        <button id="quickFreeBtn" class="quick-btn" type="button">
-          <span>🤖 자유 대화 (자막 표시)</span>
-          <b>5턴</b>
-        </button>
+      <section class="sh-box">
+        <h3>🎯 나만의 맞춤 레슨</h3>
+        <p class="sh-help">아는 표현은 빼고, 자주 틀린 표현은 살려서 매번 새 문장을 만들어요. Gemini API 키가 필요해요.</p>
+        <div id="topicChips" class="topic-chips"></div>
+        <input id="topicInput" class="line-input" type="text" maxlength="60" placeholder="직접 쓰기 — 예: 헬스장에서 말 걸기" autocomplete="off" aria-label="레슨 주제">
+        <button id="customLessonBtn" class="ghost-btn" type="button">✨ 새 표현으로 레슨 만들기</button>
+        <p id="customMsg" class="form-msg hidden" role="status"></p>
+      </section>
+    </div>
+
+    <!-- 기록 탭 -->
+    <div id="tabRecord" class="tab-panel hidden">
+      <div class="tab-title"><h2>기록</h2></div>
+      <div class="rec-grid">
+        <div><b id="recStreak"></b><span>🔥 지금 연속</span></div>
+        <div><b id="recBest"></b><span>🏆 최고 연속</span></div>
+        <div><b id="recFreeze"></b><span>🧊 연속 보호권</span></div>
+        <div><b id="recRoutine"></b><span>⭐ 루틴 완주</span></div>
+        <div><b id="recXp"></b><span>⚡ 전체 XP</span></div>
+        <div><b id="recLearned"></b><span>🗣️ 배운 문장</span></div>
       </div>
-      <div class="sec-head"><h3>배운 문장 (누르면 발음 듣기)</h3></div>
-      <div id="learnedList" class="recap-list"></div>
+      <section class="sh-box">
+        <h3 id="calTitle"></h3>
+        <div id="calGrid" class="cal"></div>
+        <p class="sh-help">🔥 학습한 날 · ⭐ 루틴 완주 · 🧊 보호권으로 지킨 날. 7일 연속마다 보호권을 하나 받아요 (최대 2개).</p>
+      </section>
+      <section class="sh-box">
+        <h3>내 레벨</h3>
+        <div class="level-bar" id="levelBar" role="group" aria-label="난이도 선택">
+          <button class="level-chip on" data-level="a1" type="button">🌱 입문 A1</button>
+          <button class="level-chip" data-level="a2" type="button">🌿 초급 A2</button>
+          <button class="level-chip" data-level="b1" type="button">🌳 중급 B1</button>
+        </div>
+        <p class="sh-help">문장 길이와 추천 영상이 레벨에 맞게 바뀌어요. <span id="writeInfo"></span></p>
+      </section>
+      <section id="idiomBox" class="sh-box hidden"><h3>🎁 모은 보너스 표현</h3><div id="idiomList" class="recap-list"></div></section>
+      <section class="sh-box"><h3>배운 문장 (누르면 발음 듣기)</h3><div id="learnedList" class="recap-list"></div></section>
     </div>
 
     <nav class="tab-bar" aria-label="주요 메뉴">
-      <button class="tab-btn on" data-tab="today" type="button"><span>☀️</span>오늘</button>
-      <button class="tab-btn" data-tab="course" type="button"><span>📍</span>코스</button>
-      <button class="tab-btn" data-tab="shadow" type="button"><span>🎬</span>쉐도잉</button>
+      <button class="tab-btn on" data-tab="today" type="button"><span>🏠</span>학습</button>
+      <button class="tab-btn" data-tab="shadow" type="button"><span>🎬</span>영상</button>
       <button class="tab-btn" data-tab="practice" type="button"><span>💬</span>연습</button>
+      <button class="tab-btn" data-tab="record" type="button"><span>🔥</span>기록</button>
     </nav>
   </section>
 
@@ -309,6 +282,20 @@
           <p id="exprModelUsage" class="model-usage"></p>
         </button>
 
+        <!-- 듣기: 소리만 먼저 -->
+        <div id="hearBox" class="hear-box hidden">
+          <button id="hearPlayBtn" class="hear-btn" type="button" aria-label="다시 듣기">🔊</button>
+          <button id="hearSlowBtn" class="hear-btn slow" type="button" aria-label="천천히 듣기">🐢</button>
+          <button id="hearShowBtn" class="mini-chip" type="button">지금은 못 들어요 · 글자 보기</button>
+          <p id="hearText" class="model-es hidden" lang="es"></p>
+        </div>
+
+        <!-- 읽기: 짧은 글 -->
+        <button id="readBox" class="model-bubble hidden" type="button">
+          <span class="bubble-meta"><span>짧은 글</span><span class="tap-audio">🔊 소리로 듣기</span></span>
+          <span id="readEs" class="read-es" lang="es"></span>
+        </button>
+
         <!-- 내가 말할 한국어 의도 -->
         <div class="prompt-card">
           <span class="prompt-label" id="promptLabel">스페인어로 말해 보세요</span>
@@ -318,7 +305,7 @@
 
         <!-- 내 답변 영역 -->
         <div class="answer-stage">
-          <div class="answer-bar-head">
+          <div id="answerHead" class="answer-bar-head">
             <span id="answerModeLabel" class="answer-mode-label">내 말하기</span>
             <div id="modeSwitch" class="mode-pills">
               <button class="mode-pill on" data-mode="speak" type="button">🎙️ 말하기</button>
@@ -359,13 +346,14 @@
             <div id="tilePoolZone" class="tile-pool-zone" aria-label="단어 후보"></div>
           </div>
 
-          <div id="vocabChoices" class="vocab-choices hidden" aria-label="단어 선택지"></div>
+          <div id="vocabChoices" class="vocab-choices hidden" aria-label="보기"></div>
+          <div id="matchBox" class="match-box hidden" aria-label="짝 맞추기"></div>
         </div>
       </div>
 
       <!-- 하단 고정 도크 -->
       <div id="bottomDock" class="bottom-dock">
-        <div class="dock-row">
+        <div id="dockRow" class="dock-row">
           <button id="hintBtn" class="dock-side-btn" type="button">💡<span>힌트</span></button>
           <button id="micBtn" class="dock-mic-btn" type="button">
             <span class="mic-main-ico">🎙️</span>
@@ -391,29 +379,7 @@
       </div>
     </div>
 
-    <!-- ===== 2단계: 레슨 내 레벨별 유튜브 시청 ===== -->
-    <div id="videoStageArea" class="stage-body hidden">
-      <div class="stage-scroll">
-        <div class="phase-ribbon">
-          <span class="pill-tag warm">📺 2단계 · 레벨별 유튜브 시청</span>
-          <span id="vsLevelTag" class="level-mini">EN 설명</span>
-        </div>
-        <h2 id="vsTitle" class="vs-title">영상 제목</h2>
-        <div class="video-frame-wrap">
-          <iframe id="vsIframe" title="레슨 스페인어 영상" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-        </div>
-        <p id="vsChannel" class="vm-channel"></p>
-        <p id="vsSummary" class="vm-summary"></p>
-      </div>
-      <div class="bottom-dock">
-        <div class="vs-dock-row">
-          <button id="vsSkipBtn" class="ghost-btn compact" type="button">건너뛰기</button>
-          <button id="vsNextBtn" class="primary-btn" type="button">✅ 시청 완료 · 표현 연습으로 →</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ===== 5단계: 오늘 표현으로 AI 미니 자유 대화 (5턴) ===== -->
+    <!-- ===== 단원 표현으로 하는 AI 대화 ===== -->
     <div id="freeTalkArea" class="stage-body hidden">
       <div class="ft-topic-bar">
         <span id="ftTopicLabel">💬 오늘 표현 써보기</span>
@@ -454,35 +420,38 @@
           <textarea id="ftInput" class="ft-input" rows="1" placeholder="말하거나 스페인어로 입력..." autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
           <button id="ftSendBtn" class="ft-send-btn" type="button">전송</button>
         </div>
-        <button id="ftFinishBtn" class="primary-btn hidden" type="button" style="margin-top:8px">🎉 오늘 레슨 완료하기</button>
+        <button id="ftFinishBtn" class="primary-btn hidden" type="button" style="margin-top:8px">🎉 대화 완료하기</button>
       </div>
     </div>
   </section>
 
-  <!-- ============ Day 완료 요약 화면 (오늘 배운 4문장 복습!) ============ -->
+  <!-- ============ 레슨 완료 화면 ============ -->
   <section id="summaryView" class="view hidden">
     <div class="summary-card">
-      <div class="summary-ico">🎉</div>
-      <h2 id="summaryTitle">Day 1 완료!</h2>
-      <p id="summaryDesc">내일은 오늘 배운 문장을 복습하고 Day 2로 이어집니다.</p>
+      <div id="summaryFace" class="face big"></div>
+      <h2 id="summaryTitle"></h2>
+      <p id="summaryDesc"></p>
+      <div id="sumStreakBox" class="sum-streak hidden"><strong>🔥 <span id="sumStreakText"></span></strong><div id="sumWeek" class="week"></div></div>
       <div class="summary-stats">
         <div><b id="sumXp">+0</b><span>획득 XP</span></div>
-        <div><b id="sumStars">+3</b><span>획득 별</span></div>
-        <div><b id="sumLearned">4</b><span>누적 문장</span></div>
+        <div><b id="sumAcc">–</b><span>정답률</span></div>
+        <div><b id="sumStreak">0일</b><span>연속</span></div>
       </div>
+      <div id="sumRoutine" class="routine-chips"></div>
+      <button id="summaryNextBtn" class="primary-btn" type="button"></button>
+      <button id="summaryHomeBtn" class="ghost-btn" type="button">홈으로</button>
       <div id="learnedRecapList" class="recap-list"></div>
-      <button id="summaryShadowBtn" class="ghost-btn hidden" type="button">🎬 오늘 영상으로 쉐도잉</button>
-      <button id="summaryNextBtn" class="primary-btn">다음 Day 바로 하기 →</button>
-      <button id="summaryHomeBtn" class="ghost-btn">홈으로 돌아가기</button>
     </div>
   </section>
+
+  <div id="toast" class="toast hidden" role="status"></div>
 </div>
 
 <!-- ============ 설정 모달 ============ -->
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="설정">
   <div class="modal-card">
     <div class="modal-head">
-      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v22</small></h3>
+      <h3>설정 <small style="font-size:11px;color:var(--muted);font-weight:600">v23</small></h3>
       <button id="closeSettingsBtn" class="icon-btn small" aria-label="닫기">✕</button>
     </div>
 
@@ -521,8 +490,10 @@
   </div>
 </div>
 
-<script src="data.js?v=22"></script>
-<script src="packs.js?v=22"></script>
-<script src="app.js?v=22"></script>
+<script src="data.js?v=23"></script>
+<script src="basics.js?v=23"></script>
+<script src="videos.js?v=23"></script>
+<script src="packs.js?v=23"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
