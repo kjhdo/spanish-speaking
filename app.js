@@ -2198,6 +2198,7 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
           <span>${segs.length ? `구간 ${done}/${segs.length}` : escapeHtml(v.duration || "")}</span>
           ${state.watchedVideos[v.id] ? '<span class="video-done">✅</span>' : ""}
         </div>
+        ${v.kind && v.summary ? `<p class="video-sum">${escapeHtml(v.summary)}</p>` : ""}
       </div>`;
     card.addEventListener("click", () => openShadow(v));
     return card;
