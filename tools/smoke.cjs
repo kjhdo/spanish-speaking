@@ -259,10 +259,17 @@ function fakes([state, settings]) {
       const talk = async () => { g.calls.length = 0; await p.fill("#ftInput", "hola"); await p.click("#ftSendBtn"); await p.waitForFunction(() => !document.querySelector("#ftSendBtn").disabled); return g.calls.map((x) => x.model).join(); };
       const stored = () => p.evaluate(() => JSON.parse(localStorage["habla.settings.v1"]));
       await open();
-      ok((await talk()) === L, "기본값(빠름)은 자유 대화도 flash-lite부터");
+      ok((await talk()) === S, "자유 대화 기본값은 3.8부터 (v25에서 저장된 빠름도 한 번 옮김)");
       await p.click("#backHomeBtn");
       await p.click("#openSettingsBtn");
-      ok((await p.inputValue("#aiModeSelect")) === "fast", "설정 기본값은 빠름");
+      ok((await p.inputValue("#aiModeSelect")) === "smart", "설정 기본값은 3.8 Flash 우선");
+      await p.selectOption("#aiModeSelect", "fast");
+      await p.click("#saveSettingsBtn");
+      await p.reload({ waitUntil: "domcontentloaded" });
+      await open();
+      ok((await talk()) === L, "직접 고른 빠름은 유지되고 flash-lite부터");
+      await p.click("#backHomeBtn");
+      await p.click("#openSettingsBtn");
       await p.selectOption("#aiModeSelect", "smart");
       await p.click("#saveSettingsBtn");
       const s = await stored();
@@ -278,7 +285,7 @@ function fakes([state, settings]) {
       await open();
       ok((await talk()) === S, "새 대화에서는 3.8을 다시 시도");
       ok((await talk()) === S, "성공한 3.8을 계속 사용");
-    }, { settings: { apiKey: "K" } }),
+    }, { settings: { apiKey: "K", aiMode: "fast", rateMoved: true } }),
     run("음성 속도", null, async (p, h) => {
       const rate = () => p.evaluate(() => JSON.parse(localStorage["habla.settings.v1"]).ttsRate);
       const shown = () => p.evaluate(() => document.querySelector("#ttsRateSelect").selectedOptions[0]?.textContent || "");

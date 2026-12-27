@@ -104,7 +104,7 @@
     {
       apiKey: "",
       geminiModels: {},       // { smart|fast: { name, day } } — 하루 지나면 다시 탐색
-      aiMode: "fast",         // fast = flash-lite부터 | smart = 3.8 Flash부터
+      aiMode: "smart",        // smart = 3.8 Flash부터 | fast = flash-lite부터
       ttsRate: 1,
       autoPlayPartner: true,
       autoAdvance: true,
@@ -117,6 +117,13 @@
   if (!settings.rateMoved) {
     if (Number(settings.ttsRate) === 0.9) settings.ttsRate = 1;
     settings.rateMoved = true;
+    saveSettings();
+  }
+
+  // v26: v25가 기본값으로 저장한 "빠름"을 한 번만 "3.8 Flash 우선"으로 옮긴다
+  if (!settings.aiModeMoved) {
+    settings.aiMode = "smart";
+    settings.aiModeMoved = true;
     saveSettings();
   }
 
