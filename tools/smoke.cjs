@@ -11,6 +11,26 @@ let bad = 0;
 const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) bad++; };
 const DAY1 = "2027-03-01", DAY2 = "2027-03-02", DAY3 = "2027-03-03";
 
+// 가짜 Gemini. mode[모델] = 상태 코드 | "hang"(응답 없음) | "no-thinking"(thinkingConfig가 있으면 400) | "bad-key"
+async function gemini(p, mode) {
+  const g = { mode, calls: [], urls: [], keys: [] };
+  await p.route("**/generativelanguage.googleapis.com/**", (r) => {
+    const q = r.request(), url = q.url();
+    if (q.method() === "OPTIONS") return r.continue();
+    g.urls.push(url);
+    g.keys.push(q.headers()["x-goog-api-key"]);
+    if (q.method() === "GET") return r.fulfill({ json: { models: ["gemini-3.5-flash-lite", "gemini-9-flash", "gemini-3.6-flash", "gemini-3.8-flash"].map((n) => ({ name: "models/" + n, supportedGenerationMethods: ["generateContent"] })) } });
+    const model = url.match(/models\/([^:]+):/)[1], thinking = q.postDataJSON().generationConfig.thinkingConfig, m = g.mode[model];
+    g.calls.push({ model, thinking });
+    if (m === "hang") return;
+    if (m === "bad-key") return r.fulfill({ status: 400, json: { error: { message: "API key not valid: SECRET-KEY" } } });
+    if (m === "no-thinking" && thinking) return r.fulfill({ status: 400, json: { error: { message: "Thinking level is not supported" } } });
+    if (typeof m === "number") return r.fulfill({ status: m, json: { error: { message: "x" } } });
+    r.fulfill({ json: { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] } });
+  });
+  return g;
+}
+
 function fakes([state, settings]) {
   if (window !== window.top) return;
   if (state && !localStorage["habla.v2.state"]) localStorage["habla.v2.state"] = JSON.stringify(state);
@@ -195,6 +215,40 @@ function fakes([state, settings]) {
       ok(types.includes("write") && types.includes("dictate"), "문장 쓰기와 받아쓰기");
       await p.click("#summaryHomeBtn");
       await h.shot("16-path", true);
+    }),
+    run("Gemini 앞 모델 시간 초과", null, async (p, h) => {
+      const g = await gemini(p, { "gemini-3.8-flash": "hang" });
+      await p.setViewportSize({ width: 320, height: 640 });
+      await p.click("#openSettingsBtn");
+      const [card, btn] = [await p.locator("#settingsModal .modal-card").boundingBox(), await p.locator("#testApiBtn").boundingBox()];
+      ok(btn.x + btn.width <= card.x + card.width && btn.x >= card.x, "320px 화면에서 연결 테스트 버튼이 카드 안");
+      await p.fill("#apiKeyInput", "SECRET-KEY");
+      const t0 = Date.now();
+      await p.click("#testApiBtn");
+      await p.waitForFunction(() => /성공/.test(document.querySelector("#apiTestStatus").textContent), null, { timeout: 14000 });
+      ok((await p.textContent("#apiTestStatus")).includes("gemini-3.5-flash-lite") && Date.now() - t0 < 11000, `시간 초과 뒤 바로 flash-lite 성공 (${((Date.now() - t0) / 1000).toFixed(1)}초)`);
+      ok(g.calls.map((x) => x.model).join() === "gemini-3.8-flash,gemini-3.5-flash-lite", `시도 순서: ${g.calls.map((x) => x.model)}`);
+      ok(JSON.stringify(g.calls.map((x) => x.thinking)) === '[{"thinkingLevel":"low"},{"thinkingLevel":"minimal"}]', "모델별 thinkingConfig");
+      ok(g.urls.every((u) => !u.includes("SECRET-KEY")) && g.keys.every((k) => k === "SECRET-KEY"), "키는 주소가 아니라 헤더로");
+      const s = await p.evaluate(() => JSON.parse(localStorage["habla.settings.v1"]));
+      ok(s.apiKey === "SECRET-KEY" && s.geminiModels.smart.name === "gemini-3.5-flash-lite", "성공한 모델을 그날 기억");
+    }),
+    run("Gemini 400·실패 이유", null, async (p, h) => {
+      const g = await gemini(p, { "gemini-3.8-flash": "no-thinking" });
+      const test = async (re) => { await p.click("#testApiBtn"); await p.waitForFunction((x) => new RegExp(x).test(document.querySelector("#apiTestStatus").textContent) && !document.querySelector("#testApiBtn").disabled, re); return p.textContent("#apiTestStatus"); };
+      await p.click("#openSettingsBtn");
+      await p.fill("#apiKeyInput", "SECRET-KEY");
+      ok((await test("성공")).includes("gemini-3.8-flash"), "400이면 같은 모델로 다시 시도해 성공");
+      ok(g.calls.length === 2 && g.calls.every((x) => x.model === "gemini-3.8-flash") && g.calls[0].thinking && !g.calls[1].thinking, "재시도에는 thinkingConfig 없음");
+      Object.assign(g.mode, { "gemini-3.8-flash": 429, "gemini-3.6-flash": 503, "gemini-9-flash": 404, "gemini-3.5-flash-lite": 500 });
+      g.calls.length = 0;
+      const msg = await test("실패");
+      ok(["gemini-3.8-flash: 한도 초과", "gemini-3.6-flash: Google 서버 오류", "gemini-9-flash: 쓸 수 없는 모델", "gemini-3.5-flash-lite: Google 서버 오류"].every((x) => msg.includes(x)), `모델별 실패 이유: ${msg.replace(/\n/g, " ")}`);
+      ok(!g.calls.find((x) => x.model === "gemini-9-flash").thinking, "표에 없는 모델에는 thinkingConfig를 안 보냄");
+      g.mode["gemini-3.8-flash"] = "bad-key";
+      g.calls.length = 0;
+      const key = await test("키 오류");
+      ok(g.calls.length === 1 && !key.includes("SECRET-KEY"), "키 오류면 바로 멈추고 키는 화면에 안 보임");
     }),
     run("모든 단원 레슨 만들기", { level: "a2", memReady: true, completedDays: allDone, streak: 3, lastStudyDate: DAY1 }, async (p, h) => {
       const n = Object.keys(allDone).length;

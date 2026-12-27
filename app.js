@@ -387,14 +387,36 @@
   /* ---------------- 안정적인 Gemini REST 클라이언트 ---------------- */
   let cachedModelList = null;
 
-  async function fetchWithTimeout(url, opts = {}, ms = 9000) {
+  // 화면에 보여 줄 한국어 이유를 담은 오류. 서버 원문과 API 키는 넣지 않는다
+  function geminiError(reason, extra) { return Object.assign(new Error(reason), { reason }, extra); }
+
+  function httpReason(status, detail) {
+    if (status === 401 || status === 403 || (status === 400 && /api key/i.test(detail))) return geminiError(`키 오류(${status}) — 키가 맞는지, 사용 권한이 있는지 확인해 주세요`, { status, badKey: true });
+    if (status === 429) return geminiError("한도 초과(429)", { status });
+    if (status === 404) return geminiError("쓸 수 없는 모델(404)", { status });
+    if (status === 400) return geminiError("요청 형식 오류(400)", { status });
+    return geminiError(status >= 500 ? `Google 서버 오류(${status})` : `HTTP 오류(${status})`, { status });
+  }
+
+  // 키는 주소가 아니라 헤더로 보낸다 (브라우저 로그에 주소가 남아도 키가 보이지 않게)
+  async function geminiFetch(path, key, ms, body) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), ms);
     try {
-      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/${path}`, {
+        signal: ctrl.signal,
+        method: body ? "POST" : "GET",
+        headers: { "x-goog-api-key": key, ...(body ? { "Content-Type": "application/json" } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      });
+      const text = await res.text();
+      if (!res.ok) throw httpReason(res.status, text);
+      return JSON.parse(text);
     } catch (e) {
-      if (e && e.name === "AbortError") throw new Error(`응답 시간 초과(${Math.round(ms / 1000)}초)`);
-      throw e;
+      if (e && e.reason) throw e;
+      if (e && e.name === "AbortError") throw geminiError(`응답 시간 초과(${Math.round(ms / 1000)}초)`, { timeout: true });
+      if (e instanceof SyntaxError) throw geminiError("응답을 읽지 못함");
+      throw geminiError("네트워크 연결 실패");
     } finally {
       clearTimeout(t);
     }
@@ -413,19 +435,13 @@
       return cachedModelList.models;
     }
     if (onProgress) onProgress("🔄 사용 가능한 Gemini 모델 확인 중…");
-    const res = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {}, 8000);
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try { const j = await res.json(); if (j?.error?.message) msg += `: ${j.error.message.slice(0, 70)}`; } catch {}
-      throw new Error(msg);
-    }
-    const data = await res.json();
+    const data = await geminiFetch("models?pageSize=1000", key, 8000);
     const all = (data.models || [])
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
       .map((m) => String(m.name || "").replace(/^models\//, ""))
       .filter((n) => n.startsWith("gemini-") && !/embedding|tts|image|audio|vision|robotics|computer-use|deep-research|thinking|live|native/i.test(n));
 
-    if (!all.length) throw new Error("사용 가능한 Gemini 모델 없음");
+    if (!all.length) throw geminiError("사용할 수 있는 Gemini 모델 없음");
     cachedModelList = { key, models: all };
     return all;
   }
@@ -433,12 +449,24 @@
   /* 용도별 모델: smart(자유 대화·표현 뽑기) = PREFERRED_SMART → 다른 flash → flash-lite, fast(채점) = flash-lite 우선 */
   const PREFERRED_SMART = "gemini-3.8-flash";
 
+  const isLite = (n) => /flash-lite/i.test(n);
+
+  /* 짧은 답만 필요하므로 추론을 모델이 허용하는 가장 낮은 단계로. 표에 없는 모델에는 보내지 않는다
+     (3.8 Flash는 minimal을 받지 않는다) */
+  const THINKING = {
+    "gemini-3.8-flash": { thinkingLevel: "low" },
+    "gemini-3.6-flash": { thinkingLevel: "minimal" },
+    "gemini-3.5-flash-lite": { thinkingLevel: "minimal" },
+    "gemini-3.1-flash-lite": { thinkingLevel: "minimal" },
+    "gemini-2.5-flash-lite": { thinkingBudget: 0 }
+  };
+  const noThinking = new Set(); // 400을 받아 thinkingConfig 없이 써야 하는 모델 (이번 실행 동안)
+
   function rankModels(names, tier) {
     const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/i) || [])[1] || 0) * 12;
-    const isLite = (n) => /flash-lite/i.test(n);
     const isFlash = (n) => /flash/i.test(n);
     const isPreview = (n) => /preview|exp/i.test(n);
-    const fast = (n) => (isLite(n) ? 130 : isFlash(n) ? 100 : 0) - (isPreview(n) ? 20 : 0) + ver(n);
+    const fast = (n) => (isLite(n) ? 2000 : isFlash(n) ? 1000 : 0) - (isPreview(n) ? 20 : 0) + ver(n);
     const smart = (n) => (n === PREFERRED_SMART ? 2000 : isLite(n) ? 200 : isFlash(n) ? 1000 : 0) - (isPreview(n) ? 400 : 0) + ver(n);
     const by = (f) => [...names].sort((x, y) => f(y) - f(x));
     if (tier === "fast") return by(fast).slice(0, 4);
@@ -450,58 +478,65 @@
     return m && m.day === todayStr() ? m.name : "";
   }
 
+  async function generateOnce(m, key, prompt, timeoutMs, maxTokens) {
+    const thinkingConfig = noThinking.has(m) ? null : THINKING[m];
+    // 추론 토큰도 출력 한도에 포함되므로 maxTokens는 넉넉히 준다
+    const body = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.3, maxOutputTokens: maxTokens, ...(thinkingConfig ? { thinkingConfig } : {}) }
+    };
+    let data;
+    try {
+      data = await geminiFetch(`models/${m}:generateContent`, key, timeoutMs, body);
+    } catch (e) {
+      if (e.status !== 400 || e.badKey || !thinkingConfig) throw e;
+      noThinking.add(m);
+      return generateOnce(m, key, prompt, timeoutMs, maxTokens);
+    }
+    const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+    if (!txt.trim()) throw geminiError("빈 응답");
+    try { return extractJson(txt); } catch { throw geminiError("응답을 읽지 못함"); }
+  }
+
+  /* 후보 모델을 차례로 시도한다. 시간이 초과되면 다른 큰 모델을 더 기다리지 않고 flash-lite로 건너뛰고,
+     전체 제한 시간이 지나도 flash-lite는 반드시 한 번 시도한다. 실패하면 error.attempts에 모델별 이유를 담는다 */
   async function callGemini(prompt, { key: keyOverride, onProgress, timeoutMs = 8000, maxTokens = 1024, tier = "smart" } = {}) {
     const key = (keyOverride ?? settings.apiKey ?? "").trim();
-    if (!key) throw new Error("API 키 미입력");
+    if (!key) throw geminiError("API 키 미입력");
 
     const deadline = Date.now() + timeoutMs * 2;
     const saved = keyOverride ? "" : savedModel(tier);
-    let models = saved ? [saved] : rankModels(await listAvailableModels(key, onProgress), tier);
+    const attempts = [];
+    let queue = saved ? [saved] : rankModels(await listAvailableModels(key, onProgress), tier);
     let expanded = !saved;
-    let lastErr = null;
 
-    for (let i = 0; i < models.length; i++) {
-      const m = models[i];
+    while (queue.length) {
+      const m = queue.shift();
+      if (Date.now() >= deadline && !isLite(m)) continue;
       if (onProgress) onProgress(`🔄 ${m} 연결 중…`);
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`;
-        // 가장 호환성 높은 표준 페이로드 (모델별 thinkingConfig 오류 원천 차단). 추론 토큰도 한도에 포함되므로 넉넉히 준다
-        const body = {
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: maxTokens }
-        };
-        const res = await fetchWithTimeout(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
-        }, timeoutMs);
-        if (!res.ok) {
-          let errText = `HTTP ${res.status}`;
-          try { const j = await res.json(); if (j?.error?.message) errText += `: ${j.error.message.slice(0, 70)}`; } catch {}
-          throw new Error(`${m} ${errText}`);
-        }
-        const data = await res.json();
-        const txt = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-        const parsed = extractJson(txt);
+        const parsed = await generateOnce(m, key, prompt, timeoutMs, maxTokens);
         if (!keyOverride && savedModel(tier) !== m) {
           settings.geminiModels[tier] = { name: m, day: todayStr() };
           saveSettings();
         }
         return { parsed, model: m };
       } catch (e) {
-        lastErr = e;
-        if (/HTTP (401|403)/.test(String(e.message || ""))) throw e;
-        if (Date.now() >= deadline) break;
+        attempts.push({ model: m, reason: e.reason || "알 수 없는 오류" });
+        if (e.badKey) break;
         // 저장된 모델이 실패하면 전체 목록에서 나머지 후보로 이어서 시도
         if (!expanded) {
           expanded = true;
           delete settings.geminiModels[tier];
           saveSettings();
-          models = [m, ...rankModels(await listAvailableModels(key, onProgress), tier).filter((n) => n !== m)];
+          try {
+            queue = rankModels(await listAvailableModels(key, onProgress), tier).filter((n) => n !== m);
+          } catch (err) { attempts.push({ model: "모델 목록", reason: err.reason || "알 수 없는 오류" }); }
         }
+        if (e.timeout) queue.sort((x, y) => isLite(y) - isLite(x));
       }
     }
-    throw lastErr || new Error("Gemini 연결 실패");
+    throw Object.assign(geminiError(attempts.map((x) => `${x.model}: ${x.reason}`).join(" / ") || "Gemini 연결 실패"), { attempts });
   }
 
   async function aiGradeVariant(userInput, item) {
@@ -541,7 +576,7 @@ RULES:
 2. Keep replyEs to 1 short, easy Spanish sentence matching level ${state.level.toUpperCase()}.
 3. If User's Spanish is natural, leave correctionEs "" and praise briefly in Korean (correctionKo). Otherwise give a natural Spanish correction in correctionEs + 1 short Korean tip in correctionKo.
 Reply with raw JSON only: {"correctionEs":"","correctionKo":"","replyEs":"","replyKo":""}`;
-      const { parsed } = await callGemini(prompt, { timeoutMs: 15000, maxTokens: 2048 });
+      const { parsed } = await callGemini(prompt, { timeoutMs: 8000, maxTokens: 2048 });
       if (!parsed || !parsed.replyEs) throw new Error("빈 응답");
       return parsed;
     } catch (e) {
@@ -2859,7 +2894,7 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
         const t0 = performance.now();
         const { parsed, model } = await callGemini(
           'Reply with raw JSON only: {"ok":true}',
-          { key, onProgress: (m) => { $("apiTestStatus").textContent = m; }, timeoutMs: 15000 }
+          { key, onProgress: (m) => { $("apiTestStatus").textContent = m; }, timeoutMs: 8000 }
         );
         const sec = ((performance.now() - t0) / 1000).toFixed(1);
         if (parsed && parsed.ok) {
@@ -2872,7 +2907,10 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
           $("apiTestStatus").textContent = "⚠️ 응답 형식이 예상과 다릅니다.";
         }
       } catch (e) {
-        $("apiTestStatus").textContent = "❌ 연결 실패: " + (e.message || "키를 확인해 주세요");
+        const tried = e.attempts || [];
+        $("apiTestStatus").textContent = tried.length
+          ? "❌ 연결 실패\n" + tried.map((x) => `· ${x.model}: ${x.reason}`).join("\n")
+          : `❌ 연결 실패: ${e.reason || "잠시 후 다시 시도해 주세요"}`;
       } finally {
         $("testApiBtn").disabled = false;
       }

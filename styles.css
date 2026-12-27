@@ -473,6 +473,10 @@ html, body {
   background: #0f121a; border: 1px solid var(--border); color: var(--text);
   border-radius: 10px; padding: 10px 12px; font-size: 14px;
 }
+.setting-field input { min-width: 0; }
+#testApiBtn { white-space: nowrap; }
+#apiTestStatus { white-space: pre-line; overflow-wrap: anywhere; }
+.modal-card { max-height: calc(100dvh - 32px); overflow-y: auto; }
 .setting-field small { color: var(--muted); font-size: 12px; }
 .setting-field a { color: var(--accent2); }
 .setting-row { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
