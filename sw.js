@@ -1,15 +1,15 @@
 /* HablaLab 서비스 워커 — 네트워크 우선, 오프라인 폴백 */
-const CACHE = "habla-v26";
+const CACHE = "habla-v27";
 const SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=26",
-  "./data.js?v=26",
-  "./basics.js?v=26",
-  "./videos.js?v=26",
-  "./packs.js?v=26",
-  "./app.js?v=26",
-  "./manifest.json?v=26",
+  "./styles.css?v=27",
+  "./data.js?v=27",
+  "./basics.js?v=27",
+  "./videos.js?v=27",
+  "./packs.js?v=27",
+  "./app.js?v=27",
+  "./manifest.json?v=27",
   "./icons/icon-192.png?v=2",
   "./icons/icon-512.png?v=2"
 ];

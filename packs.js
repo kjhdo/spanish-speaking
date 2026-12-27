@@ -401,5 +401,85 @@ window.HABLA_DATA.packs = [
     ],
     "vocab": [{"es": "objetivo", "ko": "목표"}, {"es": "cada día", "ko": "매일"}, {"es": "viaje", "ko": "여행"}, {"es": "todavía", "ko": "아직"}],
     "freeTalk": {"openingEs": "¿Y qué planes tienes para el año que viene?", "openingKo": "그래서 내년 계획은 뭐야?"}
+  },
+  {
+    "id": "p026",
+    "added": "2026-12-28",
+    "icon": "🗣️",
+    "title": "언어 교환 모임",
+    "theme": "만남",
+    "goalKo": "스페인어와 한국어를 서로 가르쳐 주기로 하기",
+    "patterns": [
+      {"ko": "제가 한국어를 가르쳐 줄 수 있어요.", "a1": "Puedo enseñarte coreano.", "a2": "Si quieres, puedo enseñarte coreano.", "b1": "Yo podría enseñarte coreano a cambio.", "alts": ["Te puedo enseñar coreano", "Te enseño coreano"], "tip": "a cambio = 그 대신, 맞바꿔서", "partnerEs": "Quiero aprender un idioma nuevo.", "partnerKo": "새로운 언어를 배우고 싶어요."},
+      {"ko": "반은 스페인어로, 반은 한국어로 해요.", "a1": "Mitad en español y mitad en coreano.", "a2": "Hablamos mitad en español y mitad en coreano.", "b1": "¿Qué te parece si hablamos mitad en español y mitad en coreano?", "alts": ["Mitad español y mitad coreano"], "tip": "mitad ... y mitad ... = 반은 ~, 반은 ~", "partnerEs": "¡Genial! ¿Y cómo lo hacemos?", "partnerKo": "좋아요! 그럼 어떻게 할까요?"},
+      {"ko": "말할 때 좀 긴장돼요.", "a1": "Me pongo nervioso al hablar.", "a2": "Me pongo un poco nervioso cuando hablo.", "b1": "Todavía me pongo algo nervioso cuando tengo que hablar.", "alts": ["Me pongo nerviosa al hablar", "Me pongo un poco nerviosa cuando hablo", "Todavía me pongo algo nerviosa cuando tengo que hablar"], "tip": "여자는 nerviosa", "partnerEs": "¿Qué es lo más difícil para ti?", "partnerKo": "뭐가 제일 어려워요?"},
+      {"ko": "제가 틀리면 고쳐 주세요.", "a1": "Corrígeme, por favor.", "a2": "Si me equivoco, corrígeme, por favor.", "b1": "Si digo algo mal, no dudes en corregirme.", "alts": ["Corrígeme si me equivoco"], "tip": "no dudes en ... = 망설이지 말고 ~해 줘", "partnerEs": "Tranquilidad, hablas muy bien.", "partnerKo": "걱정 마요, 아주 잘하고 있어요."}
+    ],
+    "vocab": [{"es": "idioma", "ko": "언어"}, {"es": "mitad", "ko": "절반"}, {"es": "coreano", "ko": "한국어"}, {"es": "error", "ko": "실수, 틀린 것"}],
+    "freeTalk": {"openingEs": "¡Hola! ¿Es tu primera vez en el intercambio?", "openingKo": "안녕하세요! 언어 교환 모임은 처음이에요?"}
+  },
+  {
+    "id": "p027",
+    "added": "2026-12-28",
+    "icon": "🐶",
+    "title": "공원에서 만난 강아지",
+    "theme": "일상",
+    "goalKo": "산책하는 강아지 이야기로 말 걸기",
+    "patterns": [
+      {"ko": "강아지 만져 봐도 돼요?", "a1": "¿Puedo tocar al perro?", "a2": "¿Puedo acariciar a tu perro?", "b1": "¿Te importa si acaricio a tu perro?", "alts": ["¿Puedo tocarlo?", "¿Puedo acariciarlo?", "¿Puedo acariciar al perro?"], "tip": "acariciar = 쓰다듬다", "partnerEs": "Se llama Coco y es muy bueno.", "partnerKo": "이름은 코코고, 아주 순해요."},
+      {"ko": "강아지가 몇 살이에요?", "a1": "¿Cuántos años tiene tu perro?", "a2": "¿Qué edad tiene tu perro?", "b1": "¿Y qué edad tiene ya tu perrito?", "alts": ["¿Cuántos años tiene?", "¿Cuántos años tiene el perro?"], "tip": "edad = 나이", "partnerEs": "Le encanta jugar, tiene mucha energía.", "partnerKo": "노는 걸 정말 좋아하고 힘이 넘쳐요."},
+      {"ko": "저도 개를 키워요.", "a1": "Yo también tengo perro.", "a2": "Yo también tengo un perro en casa.", "b1": "En mi casa también tenemos un perro.", "alts": ["Yo también tengo un perro", "También tengo un perro"], "tip": "키우다는 간단히 tener로 말한다", "partnerEs": "Veo que te gustan mucho los perros.", "partnerKo": "개를 정말 좋아하시나 봐요."},
+      {"ko": "하루에 두 번 산책시켜요.", "a1": "Paseo al perro dos veces al día.", "a2": "Lo saco a pasear dos veces al día.", "b1": "Suelo sacarlo a pasear un par de veces al día.", "alts": ["Lo paseo dos veces al día", "Lo saco dos veces al día"], "tip": "sacar a pasear = 산책시키다", "partnerEs": "¿Y tu perro sale mucho a la calle?", "partnerKo": "그쪽 개는 밖에 자주 나가요?"}
+    ],
+    "vocab": [{"es": "perro", "ko": "개"}, {"es": "parque", "ko": "공원"}, {"es": "pasear", "ko": "산책하다"}, {"es": "dos veces", "ko": "두 번"}],
+    "freeTalk": {"openingEs": "¡Hola! Perdona, mi perro quiere saludarte.", "openingKo": "안녕하세요! 미안해요, 우리 개가 인사하고 싶은가 봐요."}
+  },
+  {
+    "id": "p028",
+    "added": "2026-12-28",
+    "icon": "📱",
+    "title": "휴대폰이 고장 났을 때",
+    "theme": "생활",
+    "goalKo": "수리점에서 문제를 설명하고 맡기기",
+    "patterns": [
+      {"ko": "휴대폰이 안 켜져요.", "a1": "Mi móvil no se enciende.", "a2": "No consigo encender el móvil.", "b1": "No hay manera de encender el móvil.", "alts": ["El móvil no se enciende", "No puedo encender el móvil"], "tip": "no hay manera de ... = 도무지 ~이 안 된다", "partnerEs": "Buenos días. ¿Qué le pasa al móvil?", "partnerKo": "안녕하세요. 휴대폰이 어디가 문제예요?"},
+      {"ko": "떨어뜨려서 화면이 깨졌어요.", "a1": "Se cayó y la pantalla está rota.", "a2": "Se me cayó y se rompió la pantalla.", "b1": "Se me cayó al suelo y se me rompió la pantalla.", "alts": ["Se me ha caído y se ha roto la pantalla"], "tip": "se me cayó = (실수로) 떨어뜨렸다", "partnerEs": "¿Y qué le ha pasado a la pantalla?", "partnerKo": "화면은 어떻게 된 거예요?"},
+      {"ko": "배터리가 금방 닳아요.", "a1": "La batería dura muy poco.", "a2": "La batería se gasta muy rápido.", "b1": "La batería se me agota en muy poco tiempo.", "alts": ["La batería se acaba muy rápido", "La batería no dura nada"], "tip": "durar = 오래가다, 지속되다", "partnerEs": "¿Tiene algún otro problema?", "partnerKo": "다른 문제도 있나요?"},
+      {"ko": "언제 찾으러 오면 돼요?", "a1": "¿Cuándo puedo recogerlo?", "a2": "¿Cuándo puedo venir a recogerlo?", "b1": "¿A partir de cuándo podría pasar a recogerlo?", "alts": ["¿Cuándo vengo a recogerlo?", "¿Cuándo lo puedo recoger?"], "tip": "recoger = 찾으러 가다, 줍다", "partnerEs": "De acuerdo, déjelo aquí y lo arreglamos.", "partnerKo": "네, 여기 맡기시면 고쳐 드릴게요."}
+    ],
+    "vocab": [{"es": "pantalla", "ko": "화면"}, {"es": "batería", "ko": "배터리"}, {"es": "cargador", "ko": "충전기"}, {"es": "arreglar", "ko": "고치다"}],
+    "freeTalk": {"openingEs": "Hola, cuénteme, ¿qué le pasa a su móvil?", "openingKo": "안녕하세요, 말씀해 보세요. 휴대폰이 어떻게 안 되나요?"}
+  },
+  {
+    "id": "p029",
+    "added": "2026-12-28",
+    "icon": "🛍️",
+    "title": "교환과 환불",
+    "theme": "생활",
+    "goalKo": "산 물건을 바꾸거나 돈을 돌려받기",
+    "patterns": [
+      {"ko": "이거 교환하고 싶어요.", "a1": "Quiero cambiar esto.", "a2": "Quería cambiar esto, por favor.", "b1": "Me gustaría cambiar esto, si es posible.", "alts": ["Quiero cambiarlo", "Quisiera cambiar esto"], "tip": "Quería ... = 공손한 부탁", "partnerEs": "Hola, ¿en qué puedo ayudarle?", "partnerKo": "안녕하세요, 무엇을 도와드릴까요?"},
+      {"ko": "저한테 좀 작아요.", "a1": "Es un poco pequeño para mí.", "a2": "Me queda un poco pequeño.", "b1": "La verdad es que me queda algo pequeño.", "alts": ["Me queda pequeño", "Me queda pequeña", "Me queda un poco pequeña"], "tip": "옷이 여성형(camisa)이면 pequeña", "partnerEs": "¿Hay algún problema con la talla?", "partnerKo": "사이즈에 문제가 있나요?"},
+      {"ko": "환불받을 수 있어요?", "a1": "¿Me devuelven el dinero?", "a2": "¿Me pueden devolver el dinero?", "b1": "¿Sería posible que me devolvieran el dinero?", "alts": ["¿Puede devolverme el dinero?", "¿Pueden devolverme el dinero?"], "tip": "devolver el dinero = 환불하다", "partnerEs": "Lo siento, no nos queda una talla más grande.", "partnerKo": "죄송하지만 더 큰 사이즈가 없어요."},
+      {"ko": "영수증 여기 있어요.", "a1": "Aquí tiene el ticket.", "a2": "Sí, aquí tiene el ticket de compra.", "b1": "Claro, aquí le dejo el ticket de compra.", "alts": ["Aquí está el ticket", "Aquí tiene el recibo"], "tip": "스페인 가게의 영수증은 ticket(tique)", "partnerEs": "¿Ha traído el ticket?", "partnerKo": "영수증 가져오셨어요?"}
+    ],
+    "vocab": [{"es": "talla", "ko": "옷 사이즈"}, {"es": "ticket", "ko": "영수증"}, {"es": "dinero", "ko": "돈"}, {"es": "devolver", "ko": "돌려주다"}],
+    "freeTalk": {"openingEs": "Buenas tardes. ¿Quiere cambiar o devolver algo?", "openingKo": "안녕하세요. 교환이나 환불하실 게 있으세요?"}
+  },
+  {
+    "id": "p030",
+    "added": "2026-12-28",
+    "icon": "🎂",
+    "title": "생일 파티",
+    "theme": "친구",
+    "goalKo": "친구 생일을 축하하고 이야기 나누기",
+    "patterns": [
+      {"ko": "생일 축하해!", "a1": "¡Feliz cumpleaños!", "a2": "¡Muchas felicidades por tu cumpleaños!", "b1": "¡Felicidades! ¡Que cumplas muchos más!", "alts": ["Felicidades", "Muchas felicidades"], "tip": "Que cumplas muchos más = 앞으로도 오래오래 (생일 인사)", "partnerEs": "¡Hola! ¡Pasa, la fiesta ya ha empezado!", "partnerKo": "안녕! 들어와, 파티 벌써 시작했어!"},
+      {"ko": "몇 살 되는 거야?", "a1": "¿Cuántos años cumples?", "a2": "¿Cuántos años cumples hoy?", "b1": "Oye, ¿y cuántos años cumples este año?", "alts": ["¿Cuántos cumples?"], "tip": "cumplir años = 생일을 맞다, 나이를 먹다", "partnerEs": "Hoy es un día muy especial para mí.", "partnerKo": "오늘은 나한테 아주 특별한 날이야."},
+      {"ko": "나이보다 어려 보여!", "a1": "¡Pareces más joven!", "a2": "¡Pareces más joven de lo que eres!", "b1": "¡Pues nadie diría que tienes esa edad!", "alts": ["Pareces muy joven"], "tip": "nadie diría que ... = 아무도 ~라고 생각 못 할 거야", "partnerEs": "¡Uf, ya tengo un año más!", "partnerKo": "아, 벌써 한 살 더 먹었네!"},
+      {"ko": "촛불 끄고 소원 빌어!", "a1": "¡Sopla y pide un deseo!", "a2": "¡Sopla las velas y pide un deseo!", "b1": "¡Venga, sopla las velas y no olvides pedir un deseo!", "alts": ["Pide un deseo", "Sopla las velas"], "tip": "soplar = 불다, pedir un deseo = 소원을 빌다", "partnerEs": "¡Mira, ya traen la tarta!", "partnerKo": "봐, 케이크 나온다!"}
+    ],
+    "vocab": [{"es": "cumpleaños", "ko": "생일"}, {"es": "regalo", "ko": "선물"}, {"es": "tarta", "ko": "케이크"}, {"es": "vela", "ko": "초"}],
+    "freeTalk": {"openingEs": "¡Has venido! ¡Qué ilusión! ¿Quieres un trozo de tarta?", "openingKo": "와 줬구나! 정말 기쁘다! 케이크 한 조각 먹을래?"}
   }
 ];
