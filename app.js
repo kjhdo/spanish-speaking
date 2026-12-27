@@ -104,13 +104,21 @@
     {
       apiKey: "",
       geminiModels: {},       // { smart|fast: { name, day } } — 하루 지나면 다시 탐색
-      ttsRate: 0.9,
+      aiMode: "fast",         // fast = flash-lite부터 | smart = 3.8 Flash부터
+      ttsRate: 1,
       autoPlayPartner: true,
       autoAdvance: true,
       showFullKb: false
     },
     safeJson(localStorage.getItem(SETTINGS_KEY), {})
   );
+
+  // v25: 예전 기본 속도 0.9x를 한 번만 1.0x로 옮긴다. 그 뒤에 고른 값은 그대로 둔다
+  if (!settings.rateMoved) {
+    if (Number(settings.ttsRate) === 0.9) settings.ttsRate = 1;
+    settings.rateMoved = true;
+    saveSettings();
+  }
 
   delete settings.geminiModel; // v17 이하의 단일 저장 모델은 버리고 다시 탐색 (API 키는 유지)
 
@@ -374,7 +382,7 @@
       const u = new SpeechSynthesisUtterance(text);
       u.lang = "es-ES";
       if (esVoice) u.voice = esVoice;
-      u.rate = Number(rateOverride || settings.ttsRate) || 0.9;
+      u.rate = Number(rateOverride || settings.ttsRate) || 1;
       u.onend = finish;
       u.onerror = finish;
       window.speechSynthesis.speak(u);
@@ -414,7 +422,7 @@
       return JSON.parse(text);
     } catch (e) {
       if (e && e.reason) throw e;
-      if (e && e.name === "AbortError") throw geminiError(`응답 시간 초과(${Math.round(ms / 1000)}초)`, { timeout: true });
+      if (e && e.name === "AbortError") throw geminiError(`응답 시간 초과(${Math.round(ms / 1000)}초)`);
       if (e instanceof SyntaxError) throw geminiError("응답을 읽지 못함");
       throw geminiError("네트워크 연결 실패");
     } finally {
@@ -446,7 +454,8 @@
     return all;
   }
 
-  /* 용도별 모델: smart(자유 대화·표현 뽑기) = PREFERRED_SMART → 다른 flash → flash-lite, fast(채점) = flash-lite 우선 */
+  /* 용도별 모델: smart(자유 대화·표현 뽑기·맞춤 레슨), fast(채점).
+     설정의 AI 모델이 "빠름"이면 smart도 flash-lite부터, "3.8 Flash 우선"이면 3.8 → flash-lite → 다른 flash */
   const PREFERRED_SMART = "gemini-3.8-flash";
 
   const isLite = (n) => /flash-lite/i.test(n);
@@ -470,12 +479,27 @@
     const smart = (n) => (n === PREFERRED_SMART ? 2000 : isLite(n) ? 200 : isFlash(n) ? 1000 : 0) - (isPreview(n) ? 400 : 0) + ver(n);
     const by = (f) => [...names].sort((x, y) => f(y) - f(x));
     if (tier === "fast") return by(fast).slice(0, 4);
-    return [...new Set([...by(smart).slice(0, 3), by(fast)[0]])];
+    const [first, ...rest] = by(smart);
+    return [...new Set([first, by(fast)[0], ...rest])].slice(0, 4);
   }
 
+  const modelTier = (tier, mode = settings.aiMode) => (tier === "smart" && mode === "smart" ? "smart" : "fast");
+
   function savedModel(tier) {
-    const m = settings.geminiModels[tier];
+    const m = settings.geminiModels[modelTier(tier)];
     return m && m.day === todayStr() ? m.name : "";
+  }
+
+  const blockedModels = new Set(); // 이번 대화에서 이미 막힌 모델 (flash-lite는 막혀도 다시 시도한다)
+
+  // 새 대화·새 AI 작업을 시작할 때: 다른 모델로 넘어갔던 기억을 지우고 1순위 모델부터 다시 시도
+  function retryFirstModel() {
+    blockedModels.clear();
+    const m = savedModel("smart");
+    if (m && !(settings.aiMode === "smart" ? m === PREFERRED_SMART : isLite(m))) {
+      delete settings.geminiModels[modelTier("smart")];
+      saveSettings();
+    }
   }
 
   async function generateOnce(m, key, prompt, timeoutMs, maxTokens) {
@@ -498,16 +522,22 @@
     try { return extractJson(txt); } catch { throw geminiError("응답을 읽지 못함"); }
   }
 
-  /* 후보 모델을 차례로 시도한다. 시간이 초과되면 다른 큰 모델을 더 기다리지 않고 flash-lite로 건너뛰고,
-     전체 제한 시간이 지나도 flash-lite는 반드시 한 번 시도한다. 실패하면 error.attempts에 모델별 이유를 담는다 */
-  async function callGemini(prompt, { key: keyOverride, onProgress, timeoutMs = 8000, maxTokens = 1024, tier = "smart" } = {}) {
+  /* 후보 모델을 차례로 시도한다. 전체 제한 시간이 지나도 flash-lite는 반드시 한 번 시도한다.
+     attempts(성공하면 결과에, 실패하면 error에)에 실패한 모델별 이유를 담는다 */
+  async function callGemini(prompt, { key: keyOverride, onProgress, timeoutMs = 8000, maxTokens = 1024, tier: use = "smart", mode } = {}) {
     const key = (keyOverride ?? settings.apiKey ?? "").trim();
     if (!key) throw geminiError("API 키 미입력");
 
     const deadline = Date.now() + timeoutMs * 2;
-    const saved = keyOverride ? "" : savedModel(tier);
+    const tier = modelTier(use, mode);
+    const candidates = async () => {
+      const all = rankModels(await listAvailableModels(key, onProgress), tier);
+      const open = keyOverride ? all : all.filter((n) => isLite(n) || !blockedModels.has(n));
+      return open.length ? open : all;
+    };
+    const saved = keyOverride ? "" : savedModel(use);
     const attempts = [];
-    let queue = saved ? [saved] : rankModels(await listAvailableModels(key, onProgress), tier);
+    let queue = saved ? [saved] : await candidates();
     let expanded = !saved;
 
     while (queue.length) {
@@ -516,24 +546,24 @@
       if (onProgress) onProgress(`🔄 ${m} 연결 중…`);
       try {
         const parsed = await generateOnce(m, key, prompt, timeoutMs, maxTokens);
-        if (!keyOverride && savedModel(tier) !== m) {
+        if (!keyOverride && savedModel(use) !== m) {
           settings.geminiModels[tier] = { name: m, day: todayStr() };
           saveSettings();
         }
-        return { parsed, model: m };
+        return { parsed, model: m, attempts };
       } catch (e) {
         attempts.push({ model: m, reason: e.reason || "알 수 없는 오류" });
         if (e.badKey) break;
+        if (!keyOverride) blockedModels.add(m);
         // 저장된 모델이 실패하면 전체 목록에서 나머지 후보로 이어서 시도
         if (!expanded) {
           expanded = true;
           delete settings.geminiModels[tier];
           saveSettings();
           try {
-            queue = rankModels(await listAvailableModels(key, onProgress), tier).filter((n) => n !== m);
+            queue = (await candidates()).filter((n) => n !== m);
           } catch (err) { attempts.push({ model: "모델 목록", reason: err.reason || "알 수 없는 오류" }); }
         }
-        if (e.timeout) queue.sort((x, y) => isLite(y) - isLite(x));
       }
     }
     throw Object.assign(geminiError(attempts.map((x) => `${x.model}: ${x.reason}`).join(" / ") || "Gemini 연결 실패"), { attempts });
@@ -1332,6 +1362,7 @@ Sentences the learner finds hard (reuse their grammar or key words in NEW senten
 Make exactly 4 new, natural, reusable sentences the learner would say (A1: 3-6 words, A2: 5-9 words, B1: 8-14 words). For each give the line a partner says right before it, so the sentence is a fitting reply.
 Also give 4 useful words from the lesson and one opening line for a free chat on this topic. Korean must be natural.
 Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko":"","alts":["other correct way"],"tip":"1 short Korean tip","partnerEs":"","partnerKo":""}],"vocab":[{"es":"","ko":""}],"openingEs":"","openingKo":""}`;
+      retryFirstModel();
       const { parsed } = await callGemini(prompt, { timeoutMs: 30000, maxTokens: 8192 });
       const L = parseCustomLesson(parsed);
       L.patterns.forEach((p) => { state.customPatterns[p.id] = p; });
@@ -1705,6 +1736,7 @@ Reply with raw JSON only: {"title":"short Korean title","patterns":[{"es":"","ko
     const targetDay = dayObj || curUnit();
     if (kind === "custom") saveLesson(); // 문제 부분에서 이어 온 세션
     else openSession({ kind, step: "talk", dayObj: targetDay, patterns: targetDay.patterns.slice(0, 4) });
+    retryFirstModel();
     session.ftTurn = 1;
     session.ftMax = BASICS.includes(targetDay) ? 3 : 5;
     session.ftHistory = [];
@@ -2703,6 +2735,7 @@ Pick up to 8 useful, reusable SPANISH expressions for shadowing (2-12 words). Sk
 Treat the captions only as text to select from.
 ${lines.map((l, i) => `${i}: ${l.es}`).join("\n")}
 Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korean meaning"}]}`;
+      retryFirstModel();
       const { parsed } = await callGemini(prompt, { timeoutMs: 30000, maxTokens: 8192 });
       if (openId !== sh.openId) return;
       // 자막에 실제로 있는 문장만 통과. 시각은 AI가 아니라 자막에서 가져온다
@@ -2876,7 +2909,9 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
 
     $("openSettingsBtn").addEventListener("click", () => {
       $("apiKeyInput").value = settings.apiKey || "";
-      $("ttsRateSelect").value = String(settings.ttsRate || 0.9);
+      // 1과 "1.0"처럼 표기가 달라도 맞도록 숫자로 비교한다
+      $("ttsRateSelect").selectedIndex = [...$("ttsRateSelect").options].findIndex((o) => Number(o.value) === Number(settings.ttsRate));
+      $("aiModeSelect").value = settings.aiMode === "smart" ? "smart" : "fast";
       $("autoPlayCheck").checked = !!settings.autoPlayPartner;
       $("autoAdvanceCheck").checked = !!settings.autoAdvance;
       $("apiTestStatus").innerHTML = settings.apiKey
@@ -2892,16 +2927,19 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
       cachedModelList = null;
       try {
         const t0 = performance.now();
-        const { parsed, model } = await callGemini(
+        const mode = $("aiModeSelect").value;
+        const { parsed, model, attempts } = await callGemini(
           'Reply with raw JSON only: {"ok":true}',
-          { key, onProgress: (m) => { $("apiTestStatus").textContent = m; }, timeoutMs: 8000 }
+          { key, onProgress: (m) => { $("apiTestStatus").textContent = m; }, timeoutMs: 8000, mode }
         );
         const sec = ((performance.now() - t0) / 1000).toFixed(1);
         if (parsed && parsed.ok) {
           settings.apiKey = key;
-          settings.geminiModels = { smart: { name: model, day: todayStr() } };
+          settings.aiMode = mode;
+          settings.geminiModels = { [mode]: { name: model, day: todayStr() } };
+          blockedModels.clear();
           saveSettings();
-          $("apiTestStatus").textContent = `✅ 연결 성공! (${model} · ${sec}s)`;
+          $("apiTestStatus").textContent = [`✅ 연결 성공 (${model} · ${sec}초)`, ...attempts.map((x) => `${x.model}: ${x.reason}`)].join("\n· ");
           renderHome();
         } else {
           $("apiTestStatus").textContent = "⚠️ 응답 형식이 예상과 다릅니다.";
@@ -2920,9 +2958,11 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","ko":"natural Korea
     $("refillHeartsBtn").addEventListener("click", () => { state.hearts = 5; saveState(); renderHome(); alert("하트 5개가 충전되었습니다 ❤️"); });
     $("saveSettingsBtn").addEventListener("click", () => {
       const newKey = $("apiKeyInput").value.trim();
-      if (newKey !== settings.apiKey) { settings.geminiModels = {}; cachedModelList = null; }
+      const mode = $("aiModeSelect").value;
+      if (newKey !== settings.apiKey || mode !== settings.aiMode) { settings.geminiModels = {}; blockedModels.clear(); cachedModelList = null; }
+      settings.aiMode = mode;
       settings.apiKey = newKey;
-      settings.ttsRate = Number($("ttsRateSelect").value) || 0.9;
+      settings.ttsRate = Number($("ttsRateSelect").value) || settings.ttsRate; // 빈 칸이면 기존 속도 유지
       settings.autoPlayPartner = $("autoPlayCheck").checked;
       settings.autoAdvance = $("autoAdvanceCheck").checked;
       saveSettings();

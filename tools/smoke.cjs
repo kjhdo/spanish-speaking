@@ -26,7 +26,7 @@ async function gemini(p, mode) {
     if (m === "bad-key") return r.fulfill({ status: 400, json: { error: { message: "API key not valid: SECRET-KEY" } } });
     if (m === "no-thinking" && thinking) return r.fulfill({ status: 400, json: { error: { message: "Thinking level is not supported" } } });
     if (typeof m === "number") return r.fulfill({ status: m, json: { error: { message: "x" } } });
-    r.fulfill({ json: { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] } });
+    r.fulfill({ json: { candidates: [{ content: { parts: [{ text: '{"ok":true,"replyEs":"Hola","replyKo":"안녕"}' }] } }] } });
   });
   return g;
 }
@@ -222,11 +222,13 @@ function fakes([state, settings]) {
       await p.click("#openSettingsBtn");
       const [card, btn] = [await p.locator("#settingsModal .modal-card").boundingBox(), await p.locator("#testApiBtn").boundingBox()];
       ok(btn.x + btn.width <= card.x + card.width && btn.x >= card.x, "320px 화면에서 연결 테스트 버튼이 카드 안");
+      await p.selectOption("#aiModeSelect", "smart");
       await p.fill("#apiKeyInput", "SECRET-KEY");
       const t0 = Date.now();
       await p.click("#testApiBtn");
       await p.waitForFunction(() => /성공/.test(document.querySelector("#apiTestStatus").textContent), null, { timeout: 14000 });
       ok((await p.textContent("#apiTestStatus")).includes("gemini-3.5-flash-lite") && Date.now() - t0 < 11000, `시간 초과 뒤 바로 flash-lite 성공 (${((Date.now() - t0) / 1000).toFixed(1)}초)`);
+      ok((await p.textContent("#apiTestStatus")).includes("gemini-3.8-flash: 응답 시간 초과(8초)"), `성공해도 앞 모델의 실패 이유 표시: ${(await p.textContent("#apiTestStatus")).replace(/\n/g, " ")}`);
       ok(g.calls.map((x) => x.model).join() === "gemini-3.8-flash,gemini-3.5-flash-lite", `시도 순서: ${g.calls.map((x) => x.model)}`);
       ok(JSON.stringify(g.calls.map((x) => x.thinking)) === '[{"thinkingLevel":"low"},{"thinkingLevel":"minimal"}]', "모델별 thinkingConfig");
       ok(g.urls.every((u) => !u.includes("SECRET-KEY")) && g.keys.every((k) => k === "SECRET-KEY"), "키는 주소가 아니라 헤더로");
@@ -237,6 +239,7 @@ function fakes([state, settings]) {
       const g = await gemini(p, { "gemini-3.8-flash": "no-thinking" });
       const test = async (re) => { await p.click("#testApiBtn"); await p.waitForFunction((x) => new RegExp(x).test(document.querySelector("#apiTestStatus").textContent) && !document.querySelector("#testApiBtn").disabled, re); return p.textContent("#apiTestStatus"); };
       await p.click("#openSettingsBtn");
+      await p.selectOption("#aiModeSelect", "smart");
       await p.fill("#apiKeyInput", "SECRET-KEY");
       ok((await test("성공")).includes("gemini-3.8-flash"), "400이면 같은 모델로 다시 시도해 성공");
       ok(g.calls.length === 2 && g.calls.every((x) => x.model === "gemini-3.8-flash") && g.calls[0].thinking && !g.calls[1].thinking, "재시도에는 thinkingConfig 없음");
@@ -250,6 +253,47 @@ function fakes([state, settings]) {
       const key = await test("키 오류");
       ok(g.calls.length === 1 && !key.includes("SECRET-KEY"), "키 오류면 바로 멈추고 키는 화면에 안 보임");
     }),
+    run("AI 모델 선택", null, async (p, h) => {
+      const g = await gemini(p, {}), L = "gemini-3.5-flash-lite", S = "gemini-3.8-flash";
+      const open = async () => { await p.click("[data-tab=practice]"); await p.click("#quickFreeBtn"); };
+      const talk = async () => { g.calls.length = 0; await p.fill("#ftInput", "hola"); await p.click("#ftSendBtn"); await p.waitForFunction(() => !document.querySelector("#ftSendBtn").disabled); return g.calls.map((x) => x.model).join(); };
+      const stored = () => p.evaluate(() => JSON.parse(localStorage["habla.settings.v1"]));
+      await open();
+      ok((await talk()) === L, "기본값(빠름)은 자유 대화도 flash-lite부터");
+      await p.click("#backHomeBtn");
+      await p.click("#openSettingsBtn");
+      ok((await p.inputValue("#aiModeSelect")) === "fast", "설정 기본값은 빠름");
+      await p.selectOption("#aiModeSelect", "smart");
+      await p.click("#saveSettingsBtn");
+      const s = await stored();
+      ok(s.aiMode === "smart" && !Object.keys(s.geminiModels).length && s.apiKey === "K", "선택을 바꾸면 모델 기억만 지움");
+      g.mode[S] = 503;
+      await open();
+      ok((await talk()) === `${S},${L}`, "3.8 우선: 막히면 바로 flash-lite");
+      ok((await talk()) === L, "같은 대화에서는 막힌 3.8을 다시 기다리지 않음");
+      g.mode[L] = 503;
+      ok(!(await talk()).includes(S) && !(await talk()).includes(S), "flash-lite까지 실패해도 같은 대화에서 3.8을 반복하지 않음");
+      g.mode = {};
+      await p.click("#backHomeBtn");
+      await open();
+      ok((await talk()) === S, "새 대화에서는 3.8을 다시 시도");
+      ok((await talk()) === S, "성공한 3.8을 계속 사용");
+    }, { settings: { apiKey: "K" } }),
+    run("음성 속도", null, async (p, h) => {
+      const rate = () => p.evaluate(() => JSON.parse(localStorage["habla.settings.v1"]).ttsRate);
+      const shown = () => p.evaluate(() => document.querySelector("#ttsRateSelect").selectedOptions[0]?.textContent || "");
+      const save = async (v) => { await p.click("#openSettingsBtn"); if (v) await p.selectOption("#ttsRateSelect", v); await p.click("#saveSettingsBtn"); await p.reload({ waitUntil: "domcontentloaded" }); };
+      ok((await rate()) === 1, "저장된 0.9를 1.0으로 옮김");
+      await p.click("#openSettingsBtn");
+      ok((await shown()).startsWith("1.0x"), "속도 1이면 칸에 1.0x 표시");
+      await p.evaluate(() => { document.querySelector("#ttsRateSelect").selectedIndex = -1; });
+      await p.click("#saveSettingsBtn");
+      ok((await rate()) === 1, "빈 칸으로 저장해도 속도 유지");
+      await save("0.9");
+      ok((await rate()) === 0.9, "옮긴 뒤 직접 고른 0.9는 유지");
+      await save();
+      ok((await rate()) === 0.9, "다시 열고 저장해도 0.9 유지");
+    }, { settings: { apiKey: "K", ttsRate: 0.9 } }),
     run("모든 단원 레슨 만들기", { level: "a2", memReady: true, completedDays: allDone, streak: 3, lastStudyDate: DAY1 }, async (p, h) => {
       const n = Object.keys(allDone).length;
       const res = await p.evaluate(() => {
