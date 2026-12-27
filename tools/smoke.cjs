@@ -5,7 +5,7 @@ const ROOT = path.join(__dirname, "..");
 const SHOTS = process.env.SHOTS || ""; // 폴더를 주면 휴대폰 크기 화면을 저장
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png" };
 global.window = {};
-["data.js", "packs.js", "basics.js"].forEach((f) => require(path.join(ROOT, f)));
+["data.js", "packs.js", "basics.js", "stories.js"].forEach((f) => require(path.join(ROOT, f)));
 const DATA = window.HABLA_DATA;
 let bad = 0;
 const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) bad++; };
@@ -37,6 +37,9 @@ function fakes([state, settings]) {
   if (!localStorage["habla.settings.v1"]) localStorage["habla.settings.v1"] = JSON.stringify(settings);
   class Rec { start() { window.__rec = this; } stop() {} }
   window.SpeechRecognition = window.webkitSpeechRecognition = Rec;
+  // 가짜 유튜브 플레이어: yt.at으로 재생 위치를, yt.end()로 재생 끝을 흉내 낸다
+  window.yt = { at: 0, len: 100, end: () => yt.on.onStateChange({ data: 0 }) };
+  window.YT = { Player: class { constructor(m, o) { yt.on = o.events; setTimeout(() => o.events.onReady()); } setPlaybackRate() {} getCurrentTime() { return yt.at; } getDuration() { return yt.len; } seekTo(t) { yt.at = t; } playVideo() {} pauseVideo() {} destroy() {} } };
   window.say = (t) => { const r = [{ transcript: t }]; r.isFinal = false; window.__rec.onresult({ results: [r] }); };
 }
 
@@ -54,10 +57,10 @@ function fakes([state, settings]) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", timezoneId: "Asia/Seoul", deviceScaleFactor: SHOTS ? 2 : 1 });
     await ctx.route((u) => u.hostname !== "localhost", (r) => r.abort());
     if (opts.videos) await ctx.route("**/videos.js*", (r) => r.fulfill({ contentType: "text/javascript", body: opts.videos }));
-    await ctx.addInitScript(fakes, [state, { autoAdvance: false, autoPlayPartner: false, apiKey: "", ...opts.settings }]);
+    await ctx.addInitScript(fakes, [state, { autoAdvance: false, autoPlayPartner: false, apiKey: "", ...(opts.en ? {} : { lang: "ko" }), ...opts.settings }]);
     const p = await ctx.newPage(), errs = [];
     p.setDefaultTimeout(5000);
-    p.on("pageerror", (e) => errs.push(e.message));
+    p.on("pageerror", (e) => errs.push(e.message + (e.stack.match(/app\.js[^)\s]*/) || [""])[0]));
     p.on("dialog", (d) => d.accept());
     const h = {
       day: (d) => p.clock.setFixedTime(new Date(`${d}T10:00:00+09:00`)),
@@ -68,6 +71,14 @@ function fakes([state, settings]) {
       type: async (t) => { if (await p.isVisible("#modeSwitch")) await p.click("[data-mode=type]"); await p.fill("#answerInput", t); await p.click("#checkBtn"); },
       choose: (t) => p.evaluate((x) => [...document.querySelectorAll(".vocab-choice-btn")].find((b) => b.textContent === x).click(), t),
       build: (es) => p.evaluate((words) => words.forEach((w) => [...document.querySelectorAll("#tilePoolZone .tile-chip:not(.used)")].find((b) => b.textContent === w).click()), es.split(/\s+/)),
+      // 화면에 보이는 한글을 모은다 (언어 고르기 칸은 빼고)
+      hangul: () => p.evaluate(() => {
+        const H = /[가-힣]/, out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const shown = (e) => e && e.getClientRects().length && !e.closest("#langSelect, label[for=langSelect], script");
+        while (w.nextNode()) if (H.test(w.currentNode.nodeValue) && shown(w.currentNode.parentElement)) out.push(w.currentNode.nodeValue.trim());
+        document.querySelectorAll("[title],[aria-label],[placeholder]").forEach((e) => ["title", "aria-label", "placeholder"].forEach((a) => { if (H.test(e.getAttribute(a) || "")) out.push(e.getAttribute(a)); }));
+        return out;
+      }),
       solve: async (it) => {
         if (it.choices) await h.choose(it.correct || it.answerEs);
         else if (it.pairs) await p.evaluate((pairs) => pairs.forEach((x) => { [["es", x.es], ["ko", x.ko]].forEach(([s, t]) => [...document.querySelectorAll(`.match-btn[data-side=${s}]`)].find((b) => b.textContent === t && !b.disabled).click()); }), it.pairs);
@@ -77,10 +88,11 @@ function fakes([state, settings]) {
       // 지금 레슨을 끝까지 정답으로 진행하고 나온 문제 유형을 돌려준다
       walk: async (each) => {
         const types = [];
-        for (let i = 0; i < 40 && !(await p.isVisible("#summaryView")) && !(await p.isVisible("#freeTalkArea")); i++) {
+        for (let i = 0; i < 60 && !(await p.isVisible("#summaryView")) && !(await p.isVisible("#freeTalkArea")); i++) {
           const it = await h.item();
           types.push(it.phaseType);
           if (each) await each(it, i);
+          if (it.phaseType === "story") { await p.click("#storyNextBtn"); continue; }
           await h.solve(it);
           await p.click("#nextBtn");
         }
@@ -89,7 +101,7 @@ function fakes([state, settings]) {
       talk: async (n) => { for (let i = 0; i < n; i++) { await p.fill("#ftInput", "Hola, muy bien"); await p.click("#ftSendBtn"); await p.waitForFunction((k) => document.querySelectorAll(".bubble.user").length === k && !document.querySelector("#ftSendBtn").disabled, i + 1); } }
     };
     try { await h.day(DAY1); await h.load(); await fn(p, h); } catch (e) { ok(false, `${name}: ${e.message.split("\n")[0]}`); }
-    ok(!errs.length, `${name}: 오류 없음 ${errs}`);
+    ok(!errs.length, `${name}: 오류 없음 ${[...new Set(errs)]}`);
     await ctx.close();
   };
 
@@ -101,8 +113,8 @@ function fakes([state, settings]) {
       ok((await p.textContent("#nextTitle")).includes("첫인사"), "입문 첫 단원부터 시작");
       ok((await p.locator(".rt").allTextContents()).join().includes("단어") && !(await p.locator(".rt").allTextContents()).join().includes("쓰기"), "쓰기는 아직 루틴에 없음");
       await p.click("#startDayBtn");
-      const shots = { word: { 0: "02-word", 6: "03-match" }, listen: { 0: "04-listen", 2: "05-listen-build" }, speak: { 4: "06-speak" }, read: { 4: "07-read" } };
-      const want = { word: "pickKo,match,vocab,build", listen: "hearKo,hearBuild", speak: "repeat,dialogue", read: "readKo,findEs,read" };
+      const shots = { word: { 0: "02-word", 6: "03-match" }, listen: { 0: "04-listen", 2: "05-listen-build" }, speak: { 4: "06-speak" }, read: { 0: "07-story", 1: "07-read" } };
+      const want = { word: "pickKo,match,vocab,build", listen: "hearKo,hearBuild", speak: "repeat,dialogue", read: "story,read" };
       for (const s of ["word", "listen", "speak", "read"]) {
         const types = await h.walk((it, i) => (shots[s][i] ? h.shot(shots[s][i]) : null));
         ok(want[s].split(",").every((t) => types.includes(t)), `${s} 레슨 문제 유형: ${[...new Set(types)]}`);
@@ -201,6 +213,7 @@ function fakes([state, settings]) {
     run("건너뛰기 시험과 쓰기", null, async (p, h) => {
       const koOf = {};
       DATA.basics.forEach((u) => u.patterns.forEach((x) => { koOf[x.a1] = x.ko; koOf[x.partnerEs] = x.partnerKo; }));
+      Object.values(DATA.stories).forEach((x) => x.more.forEach(([es, en]) => { koOf[es] = en; }));
       await p.click("#skipTestBtn");
       for (let i = 0; i < 10; i++) {
         if (await p.isVisible("#hearBox")) await h.choose(koOf[await p.textContent("#hearText")]);
@@ -312,22 +325,30 @@ function fakes([state, settings]) {
           const unit = () => document.querySelectorAll(".unit")[u];
           if (!unit().querySelector(".trail")) unit().querySelector(".unit-head").click();
           out.units++;
-          for (let k = 0; k < 4; k++) {
+          const seen = {};
+          for (let k = 0; k < 5; k++) {
             unit().querySelectorAll(".node")[k].click();
             const s = JSON.parse(localStorage["habla.v2.progress"]);
             const at = `${s.dayObj.day}/${s.step}`;
             out.lessons++;
-            if (s.items.length < 6) out.bad.push(`${at}: 문제 ${s.items.length}개`);
+            if (s.items.length < 5) out.bad.push(`${at}: 문제 ${s.items.length}개`);
             s.items.forEach((x) => {
               if (x.choices && (new Set(x.choices).size !== x.choices.length || x.choices.length < 3 || !x.choices.includes(x.correct || x.answerEs))) out.bad.push(`${at} ${x.phaseType}: ${x.choices}`);
-              if (!x.pairs && x.phaseType !== "read" && !x.answerEs) out.bad.push(`${at} ${x.phaseType}: 답 없음`);
+              if (!x.pairs && !x.passage && !x.answerEs) out.bad.push(`${at} ${x.phaseType}: 답 없음`);
+            });
+            // 듣기·쓰기·단어의 문장은 서로 겹치지 않고, 말하기의 핵심 표현도 아니다
+            s.items.filter((x) => x.answerEs && !["pickKo", "vocab"].includes(x.phaseType)).forEach((x) => {
+              if (x.phaseType === "recall") return; // 지난 표현 복습
+              const other = seen[x.answerEs];
+              if (other && other !== s.step) out.bad.push(`${at}: ${other}에 나온 문장 ${x.answerEs}`);
+              seen[x.answerEs] = s.step;
             });
             document.querySelector("#backHomeBtn").click();
           }
         }
         return out;
       });
-      ok(res.units === n && res.lessons === n * 4 && !res.bad.length, `단원 ${res.units}/${n}개, 레슨 ${res.lessons}개 ${res.bad.slice(0, 5).join(" / ")}`);
+      ok(res.units === n && res.lessons === n * 5 && !res.bad.length, `단원 ${res.units}/${n}개, 레슨 ${res.lessons}개 ${res.bad.slice(0, 5).join(" / ")}`);
       ok((await h.state()).replay !== "", "모두 끝내면 오래된 단원부터 다시");
     }),
     run("추천 영상", null, async (p, h) => {
@@ -339,11 +360,127 @@ function fakes([state, settings]) {
       await p.click("[data-tab=today]");
       ok((await p.textContent("#todayVideoTitle")) === "시험 드라마", "오늘의 추천 영상");
       await p.click("#todayVideoBtn");
-      await p.click("[data-shtab=make]");
       await p.click("#shWatchedBtn");
       const s = await h.state();
       ok(s.routine.video && s.streak === 1 && !s.routine.done, "영상은 선택 항목으로 기록");
-    }, { videos: 'window.HABLA_DATA.picks = [{ id: "rec-test", videoId: "zzzzzzzzzzz", title: "시험 드라마", channel: "c", duration: "10분", levels: ["a1"], kind: "드라마", langTag: "ES", summary: "s" }];' })
+    }, { videos: 'window.HABLA_DATA.picks = [{ id: "rec-test", videoId: "zzzzzzzzzzz", title: "시험 드라마", channel: "c", duration: "10분", levels: ["a1"], kind: "드라마", langTag: "ES", summary: "s" }];' }),
+    run("영어가 기본", {
+      level: "a2", memReady: true, pathReady: true, introSeen: true, currentDay: "p001", streak: 3, lastStudyDate: "2027-02-28", xp: 500, lastRoutine: "2027-02-28", idiomCount: 2,
+      completedDays: allDone, pathDone: { ...allDone, p001: undefined }, pathSteps: {}, routine: { date: "", need: [], skills: {} }, freezes: 1, bestStreak: 3, studyDays: { "2027-02-28": "full" },
+      learnedPatterns: { "p001-1": true, "c-1-0": true }, mem: { "p001-1": { box: 1, due: DAY1, last: "", miss: 1 } }, recent: Array(20).fill(1),
+      wrongNotes: [{ key: "leche", answerEs: "leche", promptKo: "🥛 우유", tip: "leche = 우유" }, { key: "x", patternId: "p001-1", answerEs: "¿Qué tal todo?", promptKo: "요즘 어떻게 지내?", partnerEs: "¡Hola! ¡Qué alegría verte!", partnerKo: "안녕! 만나서 정말 반갑다!" }],
+      customPatterns: { "c-1-0": { id: "c-1-0", ko: "직접 만든 문장이에요.", a1: "Es mi frase.", level: "a2", tip: "", alts: [], partnerEs: "", partnerKo: "" } },
+      watchedVideos: { [DATA.videos[1].id]: "2027-02-01" }, videoXp: {},
+      shadowSegs: { [DATA.videos[1].videoId]: [{ id: "b" + DATA.videos[1].segments[0].start, start: 1, end: 3, es: "Hola", ko: "물론이죠. 여기 있습니다." }] }, shadowSeen: { [DATA.videos[1].videoId]: ["b" + DATA.videos[1].segments[0].start] }
+    }, async (p, h) => {
+      const clean = async (at) => { const x = await h.hangul(); ok(!x.length, `한글 없음: ${at} ${[...new Set(x)].slice(0, 6).join(" / ")}`); };
+      await gemini(p, {}).then((g) => p.route("**/generativelanguage.googleapis.com/**:generateContent", (r) => {
+        const n = (r.request().postDataJSON().contents[0].parts[0].text.match(/^\[.*\]$/m) || ["[]"])[0];
+        if (r.request().postData().includes("Translate each Korean")) return r.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items: JSON.parse(n).map(() => "My own sentence.") }) }] } }] } });
+        return r.fulfill({ json: { candidates: [{ content: { parts: [{ text: '{"ok":true,"replyEs":"Hola","replyMeaning":"Hello","correctionEs":"","correctionNote":"Nice!"}' }] } }] } });
+      }));
+      ok(await p.evaluate(() => document.documentElement.lang === "en"), "설정이 없던 휴대폰도 영어로 시작");
+      let s = await h.state();
+      ok(s.streak === 3 && s.xp === 500 && s.wrongNotes.length === 2 && Object.keys(s.watchedVideos).length === 1, "연속·XP·오답·본 영상 유지");
+      await p.waitForFunction(() => localStorage["habla.v2.state"].includes("My own sentence"), null, { timeout: 8000 });
+      ok(true, "예전 맞춤 레슨의 한국어 뜻을 영어로 옮김");
+      await h.shot("20-home-en");
+      await p.click("#bonusCard");
+      await p.evaluate(() => { document.querySelectorAll(".sec-banner[aria-expanded=false]").forEach((_, i) => document.querySelectorAll(".sec-banner[aria-expanded=false]")[0].click()); });
+      await clean("학습");
+      await p.click("[data-tab=shadow]");
+      for (const l of ["a1", "a2", "b1"]) { await p.click(`[data-vlevel=${l}]`); if ((await p.getAttribute("#watchedToggle", "aria-expanded")) !== "true") await p.click("#watchedToggle"); await clean(`영상 ${l}`); }
+      for (const t of ["practice", "record"]) { await p.click(`[data-tab=${t}]`); await clean(t); }
+      await p.click("#openSettingsBtn"); await clean("설정"); await h.shot("21-settings-en"); await p.click("#closeSettingsBtn");
+      await p.click("[data-tab=shadow]");
+      await p.locator(".video-card").last().click();
+      await clean("영상 화면"); await p.click("[data-shtab=make]"); await clean("구간 만들기"); await p.click("#shBackBtn");
+      await p.click("[data-tab=practice]"); await p.click("#quickReviewBtn"); await p.click("#hintBtn");
+      ok((await p.textContent("#promptKo")).includes("milk"), "예전 오답의 뜻도 영어"); await clean("오답 복습");
+      await h.type("zz"); await clean("오답 결과"); await p.click("#nextBtn"); await clean("오답 2"); await p.click("#backHomeBtn");
+      await p.click("[data-tab=today]");
+      for (let i = 0; i < 5; i++) {
+        await p.click(i ? "#summaryNextBtn" : "#startDayBtn");
+        const bad = [];
+        await h.walk(async (it, k) => { bad.push(...await h.hangul()); if (it.phaseType === "story") { await p.click("#readKoBtn"); await h.shot("22-story-en", true); } if (k === 2) await h.shot(`23-lesson-en-${i}`); });
+        ok(!bad.length, `한글 없음: 레슨 ${i} ${bad.slice(0, 4)}`);
+        await clean("레슨 완료");
+      }
+      await p.click("#summaryNextBtn"); await h.talk(2); await clean("AI 대화"); await h.shot("24-talk-en"); await p.click("#backHomeBtn");
+      await p.click("#openSettingsBtn"); await p.selectOption("#langSelect", "ko"); await Promise.all([p.waitForNavigation(), p.click("#saveSettingsBtn")]);
+      ok((await p.textContent(".tab-btn.on")).includes("학습") && (await p.textContent("#startDayBtn")).includes("시작하기"), "설정에서 한국어로 바꾸기");
+      ok((await p.textContent("#shMicLabel")) === "따라 말하기" && (await p.getAttribute("#ftInput", "placeholder")).includes("입력"), "한국어 화면 글");
+      await p.click("#openSettingsBtn"); await p.selectOption("#langSelect", "en"); await Promise.all([p.waitForNavigation(), p.click("#saveSettingsBtn")]);
+      ok((await p.textContent(".tab-btn.on")).includes("Learn") && (await h.state()).xp > 500, "다시 영어로, 기록 유지");
+    }, { en: true, settings: { apiKey: "K" } }),
+    run("힌트와 긴 지문", null, async (p, h) => {
+      await p.click("#startDayBtn");
+      ok((await p.textContent("#exprModelEs")) === (await h.item()).answerEs && !(await p.textContent("#exprModelUsage")), "뜻 고르기: 그림과 도움말이 먼저 보이지 않음");
+      await h.shot("25-word-nohint");
+      const it = await h.item();
+      await h.solve(it);
+      ok((await p.textContent("#resultBody")).includes(it.correct), "답한 뒤 도움말");
+      await p.click("#nextBtn");
+      let vocab = 0;
+      await h.walk(async (x) => {
+        if (x.phaseType !== "vocab" || vocab++) return;
+        ok(await p.isHidden("#vocabChoices"), "단어 말하기: 보기가 닫혀 있음");
+        await h.shot("26-vocab-closed");
+        await p.click("#showChoicesBtn");
+        ok((await p.locator(".vocab-choice-btn:visible").count()) === 4, "버튼을 눌러야 보기 4개");
+      });
+      ok(vocab === 4, "단어 말하기 4문제");
+      await p.click("#summaryHomeBtn");
+      await p.locator(".unit.cur .node").nth(3).click();
+      ok((await p.locator(".read-line").count()) >= 9 && await p.isHidden(".read-line small >> nth=0"), "긴 지문, 해석은 숨김");
+      await p.locator(".read-line").first().click();
+      ok((await p.locator(".read-line small:visible").count()) === 1, "문장을 누르면 그 문장만 해석");
+      let gap = false;
+      const types = await h.walk(async (x) => { if (x.gap) { gap = (await p.textContent("#readEs")).includes("____") && await p.isHidden("#readKoBtn") && !(await p.locator(".read-line small:visible").count()); await h.shot("27-gap"); } });
+      ok(gap && types.join() === "story,read,read,read,read,read", "지문 하나에 문제 4개와 빈칸 1개");
+      // 같은 듣기를 다시 해도 문장이 바뀐다
+      const heard = [];
+      for (let i = 0; i < 2; i++) {
+        await p.click("#summaryHomeBtn");
+        await p.locator(".unit.cur .node").nth(1).click();
+        await h.item();
+        heard.push(await p.evaluate(() => JSON.parse(localStorage["habla.v2.progress"]).items.map((x) => x.answerEs)));
+        await h.walk();
+      }
+      const same = heard[0].filter((x) => heard[1].includes(x)).length;
+      ok(same === 0, `듣기를 다시 하면 새 문장 (겹침 ${same}/${heard[0].length})`);
+    }, { en: true }),
+    run("다 본 영상", null, async (p, h) => {
+      const cards = () => p.locator(".video-card").count();
+      await p.click("[data-tab=shadow]");
+      const n = await cards(), title = await p.locator(".video-card strong").first().textContent();
+      ok(await p.locator("#watchedToggle").count() === 0, "본 영상이 없으면 접힌 칸도 없음");
+      await p.locator(".video-card").first().click();
+      ok(await p.isVisible("#shWatchedBtn"), "다 봤어요 버튼이 영상 바로 아래 보임");
+      await h.shot("28-video");
+      await p.waitForFunction(() => window.yt.on);
+      await p.waitForTimeout(100);
+      const xp0 = (await h.state()).xp;
+      await p.evaluate(() => { yt.at = 50; yt.end(); });
+      ok((await h.state()).xp === xp0 + 20 && (await p.textContent("#shWatchedBtn")).startsWith("✅"), "끝까지 재생하면 자동으로 체크, +20 XP");
+      await p.click("#shWatchedBtn");
+      ok(!Object.keys((await h.state()).watchedVideos).length, "눌러서 취소");
+      await p.click("#shWatchedBtn");
+      ok((await h.state()).xp === xp0 + 20, "XP는 영상마다 한 번");
+      await p.click("#shBackBtn");
+      ok((await cards()) === n - 1 && (await p.getAttribute("#watchedToggle", "aria-expanded")) === "false", "추천 목록에서 빠지고 접힌 칸으로");
+      await p.locator("#watchedToggle").scrollIntoViewIfNeeded();
+      await h.shot("29-watched-closed");
+      await p.click("#watchedToggle");
+      ok((await cards()) === n && (await p.locator(".video-card").last().textContent()).includes(title) && (await p.locator(".video-card").last().locator(".video-done").count()) === 1, "펼치면 체크 표시와 함께 보임");
+      await p.locator(".video-card").last().scrollIntoViewIfNeeded();
+      await h.shot("30-watched-open");
+      await p.locator(".video-card").first().click();
+      await p.waitForTimeout(100);
+      await p.evaluate(() => { yt.at = 96; });
+      await p.waitForFunction(() => document.querySelector("#shWatchedBtn").textContent.startsWith("✅"));
+      ok(Object.keys((await h.state()).watchedVideos).length === 2, "95%를 넘겨도 체크");
+    }, { en: true })
   ]);
   await browser.close();
   server.close();

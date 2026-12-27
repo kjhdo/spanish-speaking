@@ -1,12 +1,12 @@
 {
-  "name": "HablaLab — 스페인어 회화 게임",
+  "name": "HablaLab — Spanish conversation",
   "short_name": "HablaLab",
-  "description": "직접 문장을 만들어 말하는 음성 우선 스페인어 회화 연습 게임",
+  "description": "A voice-first app for practising Spanish conversation",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0d0f14",
   "theme_color": "#0d0f14",
-  "lang": "ko",
+  "lang": "en",
   "icons": [
     {
       "src": "icons/icon-192.png?v=2",

@@ -3,8 +3,8 @@ const fs = require("fs"), path = require("path");
 const root = path.join(__dirname, "..");
 global.window = {};
 require(path.join(root, "data.js"));
-["packs.js", "basics.js", "videos.js"].forEach((f) => require(path.join(root, f)));
-const { days, packs, basics, reads, idioms, picks, videos } = window.HABLA_DATA;
+["packs.js", "basics.js", "videos.js", "stories.js", "i18n.js"].forEach((f) => require(path.join(root, f)));
+const { days, packs, basics, stories, idioms, picks, videos } = window.HABLA_DATA, EN = window.HABLA_I18N;
 const errors = [];
 const bad = (at, msg) => errors.push(`${at}: ${msg}`);
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[¿?¡!.,;:"'()\-]/g, " ").replace(/\s+/g, " ").trim();
@@ -16,11 +16,36 @@ const LIMIT = { a1: 8, a2: 11, b1: 16 };
 const owner = new Map(), koSeen = new Map(), ids = new Set();
 const claim = (at, s) => { const k = norm(s); if (owner.has(k) && owner.get(k) !== at) bad(at, `중복 문장: ${s} (${owner.get(k)})`); owner.set(k, at); };
 days.forEach((d) => d.patterns.forEach((p) => ["a1", "a2", "b1"].forEach((l) => owner.set(norm(p[l]), p.id))));
-// 읽기 지문: 문제 1개 이상, 보기 3개, 첫 보기가 정답
-const checkRead = (at, x) => {
-  es(`${at}.read`, x.es.replace(/[—«»\n]/g, " ").trim()); ko(`${at}.read`, x.ko);
-  if (!Array.isArray(x.qs) || !x.qs.length) return bad(at, "읽기 문제 필요");
-  x.qs.forEach((q) => { ko(`${at}.read`, q.q); if (!Array.isArray(q.options) || new Set(q.options).size !== 3) bad(at, `보기는 서로 다른 3개: ${q.q}`); });
+const en = (at, s) => { if (typeof s !== "string" || !s.trim() || KO.test(s)) bad(at, `영어 아님: ${s}`); };
+const UNUSED = ["en", "missionKo", "desc", "level"]; // 화면에 나오지 않는 항목
+// 데이터의 모든 한국어에 영어가 있어야 한다 (묶음 안의 "en" 또는 i18n.js)
+const checkEn = (at, x, own = {}) => {
+  if (typeof x === "string") { if (KO.test(x)) en(`${at} 번역`, own[x] || EN[x] || `(없음) ${x}`); return; }
+  if (x && typeof x === "object") Object.entries(x).forEach(([k, v]) => { if (k === "summary" && !x.kind) return; if (!UNUSED.includes(k)) checkEn(at, v, x.en || own); });
+};
+const uniqueEn = (at, list, own = {}) => { const t = list.map((s) => own[s] || EN[s]); t.forEach((x, i) => { if (x && t.indexOf(x) !== i) bad(at, `서로 다른 표현의 영어가 같음: ${x}`); }); };
+// 긴 읽기 지문과 새 문장
+const moreSeen = new Map();
+const checkStory = (at, s, small) => {
+  if (!s) return bad(at, "story(긴 지문) 필요");
+  en(`${at}.story`, s.title);
+  if (!Array.isArray(s.text) || s.text.length < 9) return bad(at, "지문은 9문장 이상");
+  s.text.forEach(([a, b]) => { es(`${at}.story`, a.replace(/[—…]/g, " ").trim()); en(`${at}.story`, b); });
+  const all = s.text.map((x) => x[0]).join(" "), words = norm(all).split(" ").length;
+  if (words < (small ? 50 : 80)) bad(at, `지문이 짧음 (${words}단어)`);
+  if (!Array.isArray(s.qs) || s.qs.length !== 4) bad(at, "읽기 문제 4개 필요");
+  else s.qs.forEach((q) => { en(`${at}.story`, q.q); (q.options || []).forEach((o) => en(`${at}.story`, o)); if (new Set(q.options).size !== 3) bad(at, `보기는 서로 다른 3개: ${q.q}`); });
+  if (!Array.isArray(s.gap) || new Set(s.gap).size !== 3) bad(at, "gap은 서로 다른 낱말 3개");
+  else if ((all.match(new RegExp(`(?<!\\p{L})${s.gap[0]}(?!\\p{L})`, "giu")) || []).length !== 1) bad(at, `gap 낱말은 지문에 한 번만: ${s.gap[0]}`);
+  if (!Array.isArray(s.more) || s.more.length !== 6) return bad(at, "more는 6문장");
+  uniqueEn(`${at}.more`, s.more.map((x) => x[1]), Object.fromEntries(s.more.map((x) => [x[1], x[1]])));
+  s.more.forEach(([a, b]) => {
+    es(`${at}.more`, a); en(`${at}.more`, b);
+    if (norm(a).split(" ").length > 10) bad(`${at}.more`, `10단어까지: ${a}`);
+    const k = norm(a);
+    if (moreSeen.has(k) || owner.has(k)) bad(`${at}.more`, `중복 문장: ${a} (${moreSeen.get(k) || owner.get(k)})`);
+    moreSeen.set(k, at);
+  });
 };
 basics.forEach((k) => {
   const at = k.id;
@@ -35,8 +60,6 @@ basics.forEach((k) => {
   });
   k.vocab.forEach((v) => { es(`${at}.vocab`, v.es); ko(`${at}.vocab`, v.ko); if (!v.ico) bad(at, `그림 없음: ${v.es}`); });
 });
-const readable = new Set([...basics.map((k) => k.id), ...days.map((d) => String(d.day)), ...packs.map((k) => k.id)]);
-Object.entries(reads).forEach(([id, x]) => { if (!readable.has(id)) bad(id, "지문의 단원이 없음"); checkRead(id, x); });
 idioms.forEach((x) => { es("idioms", x.es); ko("idioms", x.ko); });
 const vids = new Set(videos.map((v) => v.videoId));
 picks.forEach((v) => {
@@ -67,12 +90,34 @@ packs.forEach((k) => {
   });
   if (!Array.isArray(k.vocab) || k.vocab.length !== 4) bad(at, "vocab은 4개");
   else k.vocab.forEach((v) => { es(`${at}.vocab`, v.es); ko(`${at}.vocab`, v.ko); });
-  if (k.read) checkRead(at, k.read);
   es(`${at}.freeTalk`, k.freeTalk && k.freeTalk.openingEs);
   ko(`${at}.freeTalk`, k.freeTalk && k.freeTalk.openingKo);
 });
+[...basics, ...days.map((d) => ({ ...d, id: `d${d.day}` })), ...packs].forEach((k) => {
+  if (k.story && stories[k.id]) bad(k.id, "지문이 packs.js와 stories.js에 둘 다 있음");
+  checkStory(k.id, k.story || stories[k.id], k.id[0] === "b");
+  checkEn(k.id, k);
+  uniqueEn(k.id, k.patterns.map((p) => p.ko), k.en);
+  uniqueEn(`${k.id}.vocab`, k.vocab.map((v) => v.ko), k.en);
+});
+const { days: _d, basics: _b, packs: _p, stories: _s, ...rest } = window.HABLA_DATA;
+checkEn("기타", rest);
+// 화면 글: tr("…")와 tr`…`에 영어가 있는지
+const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+[...app.matchAll(/\btr\((["'])((?:\\.|(?!\1).)*)\1/g)].map((m) => m[2].replace(/\\n/g, "\n").replace(/\\(.)/g, "$1"))
+  .concat(app.split(/\btr`/).slice(1).map((x) => { // tr`…${값}…` → "…{0}…"
+    let out = "", n = 0;
+    for (let i = 0; i < x.length && x[i] !== "`"; i++) {
+      if (x[i] !== "$" || x[i + 1] !== "{") { out += x[i]; continue; }
+      let depth = 0; i++;
+      do { if (x[i] === "{") depth++; if (x[i] === "}") depth--; i++; } while (depth);
+      i--; out += `{${n++}}`;
+    }
+    return out.replace(/\\n/g, "\n");
+  }))
+  .filter((k) => KO.test(k)).forEach((k) => en("app.js 번역", EN[k] || EN[k.replace("|ui", "")] || `(없음) ${k}`));
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8"), sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
 const v = sw.match(/habla-v(\d+)/)[1];
 if (!html.includes(`packs.js?v=${v}"`) || !sw.includes(`packs.js?v=${v}"`) || !html.includes(`>v${v}<`)) bad("버전", "index.html과 sw.js 버전이 다름");
 if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
-console.log(`OK v${v}: 입문 ${basics.length}단원, 지문 ${Object.keys(reads).length}개, 추천 영상 ${picks.length}개, 묶음 ${packs.length}개, 표현 ${packs.length * 4}개`);
+console.log(`OK v${v}: 입문 ${basics.length}단원, 지문 ${Object.keys(stories).length + packs.filter((k) => k.story).length}개, 추천 영상 ${picks.length}개, 묶음 ${packs.length}개, 표현 ${packs.length * 4}개`);

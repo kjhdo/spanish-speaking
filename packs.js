@@ -1,6 +1,18 @@
 /* HablaLab 확장 표현 묶음 (직접 작성). 새 묶음은 배열 맨 뒤에 추가하고 added에 날짜를 적는다 → 학습 길의 ‘생활 확장’ 구간에 최신 묶음부터 나온다.
-   읽기 지문은 선택: "read": {"es":"…","ko":"…","qs":[{"q":"…","options":["정답","오답","오답"]}]}. 없으면 단원 문장으로 읽기 문제를 만든다.
-   추가한 뒤: node tools/check-packs.cjs && node tools/smoke.cjs */
+   앱의 기본 언어는 영어다. 새 묶음에는 아래 두 가지가 꼭 있어야 하고, 이 파일 안에 적는다 (i18n.js·stories.js는 고치지 않아도 된다).
+
+   1) "en": 묶음에 쓴 모든 한국어(title, theme, goalKo, ko, partnerKo, tip, vocab의 ko, openingKo)의 영어.
+      "en": {"친구와 안부": "Catching up with a friend", "요즘 어떻게 지내?": "How's everything?", …}
+      이미 i18n.js에 있는 한국어는 빼도 된다. 한 묶음 안에서 서로 다른 표현·단어의 영어가 같으면 안 된다.
+   2) "story": 묶음의 상황을 다룬 긴 읽기 지문. 해석과 문제는 영어. 안 배운 낱말이 조금 섞여도 된다.
+      "story": {
+        "title": "Two years later",
+        "text": [["Clara espera en la cola del supermercado.", "Clara is waiting in the supermarket queue."], …],   ← 10~13문장, 80단어 이상, 반전이나 재미가 있는 이야기
+        "qs": [{"q": "Where do Clara and Bruno meet?", "options": ["At the supermarket", "At a bakery", "At university"]}, …],   ← 4개, 첫 보기가 정답. 요지·사실·이유·낱말 뜻을 섞는다
+        "gap": ["cesta", "casa", "mano"],   ← [지문에 딱 한 번 나오는 낱말, 오답, 오답]. 오답을 넣으면 뜻이나 문법이 어색해야 한다
+        "more": [["¿Cómo está tu familia?", "How is your family?"], …]   ← 같은 상황의 새 문장 6개 (10단어까지). 듣기·쓰기·단어 레슨에 쓰므로 patterns와 겹치면 안 된다
+      }
+   예시는 stories.js에 많다. 추가한 뒤: node tools/check-packs.cjs && node tools/smoke.cjs */
 window.HABLA_DATA.packs = [
   {
     "id": "p001",
