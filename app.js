@@ -2187,7 +2187,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     $("routineCount").textContent = `${doneN} / ${r.need.length}`;
     $("routineBar").style.width = (doneN / r.need.length) * 100 + "%";
     $("routineChips").innerHTML = routineChips();
-    $("nextTitle").textContent = resume ? resume.dayObj.title : `${u.icon} ${u.title}`;
+    $("nextTitle").textContent = resume ? resume.dayObj.title : u.title;
     $("nextSub").textContent = resume ? tr("하던 레슨이 있어요") : `${lessonName(u)} · ${u.goalKo}`;
     $("startDayBtn").textContent = resume ? tr("이어하기") : r.done ? tr`${SKILLS[step].ico} ${SKILLS[step].name} 더 하기` : tr`${SKILLS[step].ico} ${SKILLS[step].name} 시작하기`;
     $("restartDayBtn").classList.toggle("hidden", !resume);
@@ -2241,19 +2241,37 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     });
   }
 
+  // 학습 길의 점 위치(가운데에서 좌우로 px)와 점을 잇는 선. 줄 높이 88px는 styles.css .node와 같다
+  const NODE_X = [0, -40, -58, -26, 26, 48], NODE_H = 88;
+  function rail(n, passed) {
+    const at = (i) => [100 + NODE_X[i % 6], NODE_H * (i + 0.5)];
+    const line = (to) => {
+      let d = `M${at(0)}`;
+      for (let i = 1; i <= to; i++) {
+        const [x0, y0] = at(i - 1), [x1, y1] = at(i), m = (y0 + y1) / 2;
+        d += `C${x0} ${m} ${x1} ${m} ${x1} ${y1}`;
+      }
+      return d;
+    };
+    return `<svg class="rail" viewBox="0 0 200 ${NODE_H * n}" height="${NODE_H * n}" aria-hidden="true"><path d="${line(n - 1)}"/>${passed ? `<path class="gone" d="${line(Math.min(passed, n - 1))}"/>` : ""}</svg>`;
+  }
+
   function unitNode(u, isCur, curStep, el) {
     const done = !!state.pathDone[u.day], steps = stepsDone(u);
-    const open = isCur || (openUnits[u.day] ?? !done);
+    const open = isCur || !!openUnits[u.day]; // 지금 단원만 펼친다
     const wrap = el("div", `unit${isCur ? " cur" : done ? " done" : ""}`);
     const head = el("button", "unit-head", `<span class="day-ico">${u.icon}</span><span class="link-body"><strong>${escapeHtml(u.title)}</strong><em>${escapeHtml(u.goalKo)}</em></span><span class="link-go">${done ? "✅" : ""}</span>`);
     head.addEventListener("click", () => { if (!isCur) { openUnits[u.day] = !open; renderHome(); } });
     wrap.appendChild(head);
     if (!open) return wrap;
-    const trail = el("div", "trail");
-    stepsNow().forEach((s, i) => {
-      const ok = done && !(isCur && state.replay === u.day) ? true : !!steps[s];
+    const list = stepsNow(), isOk = (s) => (done && !(isCur && state.replay === u.day) ? true : !!steps[s]);
+    const next = list.findIndex((s) => !isOk(s));
+    const trail = el("div", "trail", rail(list.length, next < 0 ? list.length : next));
+    list.forEach((s, i) => {
+      const ok = isOk(s);
       const now = isCur && s === curStep;
-      const b = el("button", `node n${i % 6}${ok ? " ok" : now ? " now" : isCur ? "" : " lock"}`, `${now ? tr('<span class="node-tip">시작</span>') : ""}<i>${ok ? "✓" : SKILLS[s].ico}</i><small>${SKILLS[s].name}</small>`);
+      const b = el("button", `node${NODE_X[i % 6] > 0 ? " left" : ""}${ok ? " ok" : now ? " now" : isCur ? "" : " lock"}`, `<i>${ok ? "✓" : SKILLS[s].ico}</i><span class="node-tx"><small>${SKILLS[s].name}</small>${now ? tr('<span class="node-tip">시작</span>') : ""}</span>`);
+      b.style.setProperty("--x", NODE_X[i % 6] + "px");
       b.addEventListener("click", () => {
         if (isCur || done) return startStep(u, s);
         if (confirm(tr`‘${u.title}’ 단원부터 시작할까요?\n건너뛴 단원은 나중에 언제든 할 수 있어요.`)) jumpTo(u);

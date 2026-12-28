@@ -409,11 +409,14 @@ function fakes([state, settings]) {
       await p.click("#summaryNextBtn"); await h.talk(2); await clean("AI 대화"); await h.shot("24-talk-en"); await p.click("#backHomeBtn");
       await p.click("#openSettingsBtn"); await p.selectOption("#langSelect", "ko"); await Promise.all([p.waitForNavigation(), p.click("#saveSettingsBtn")]);
       ok((await p.textContent(".tab-btn.on")).includes("학습") && (await p.textContent("#startDayBtn")).includes("시작하기"), "설정에서 한국어로 바꾸기");
+      ok((await p.textContent("#refillHeartsBtn")).includes("하트") && (await p.locator("#refillHeartsBtn svg").count()) === 1, "기호는 번역된 다음 아이콘으로 바뀜");
       ok((await p.textContent("#shMicLabel")) === "따라 말하기" && (await p.getAttribute("#ftInput", "placeholder")).includes("입력"), "한국어 화면 글");
       await p.click("#openSettingsBtn"); await p.selectOption("#langSelect", "en"); await Promise.all([p.waitForNavigation(), p.click("#saveSettingsBtn")]);
       ok((await p.textContent(".tab-btn.on")).includes("Learn") && (await h.state()).xp > 500, "다시 영어로, 기록 유지");
     }, { en: true, settings: { apiKey: "K" } }),
     run("힌트와 긴 지문", null, async (p, h) => {
+      const raw = await p.evaluate(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), out = []; while (w.nextNode()) if (/[🔥⭐❤⚙🧊🎙🔊💬🎧📖✅]/u.test(w.currentNode.nodeValue) && !w.currentNode.parentElement.closest("x-i, select, script, .day-ico")) out.push(w.currentNode.nodeValue); return out; });
+      ok(!raw.length && (await p.textContent("#statStreak")) === "0", `화면 기호는 모두 아이콘 ${raw.slice(0, 4)}`);
       await p.click("#startDayBtn");
       ok((await p.textContent("#exprModelEs")) === (await h.item()).answerEs && !(await p.textContent("#exprModelUsage")), "뜻 고르기: 그림과 도움말이 먼저 보이지 않음");
       await h.shot("25-word-nohint");
