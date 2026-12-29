@@ -38,8 +38,8 @@ function fakes([state, settings]) {
   class Rec { start() { window.__rec = this; } stop() {} }
   window.SpeechRecognition = window.webkitSpeechRecognition = Rec;
   // 가짜 유튜브 플레이어: yt.at으로 재생 위치를, yt.end()로 재생 끝을 흉내 낸다
-  window.yt = { at: 0, len: 100, end: () => yt.on.onStateChange({ data: 0 }) };
-  window.YT = { Player: class { constructor(m, o) { yt.on = o.events; setTimeout(() => o.events.onReady()); } setPlaybackRate() {} getCurrentTime() { return yt.at; } getDuration() { return yt.len; } seekTo(t) { yt.at = t; } playVideo() {} pauseVideo() {} destroy() {} } };
+  window.yt = { at: 0, len: 100, log: [], end: () => yt.on.onStateChange({ data: 0 }) };
+  window.YT = { Player: class { constructor(m, o) { yt.on = o.events; yt.opt = o; yt.at = o.playerVars.start || 0; setTimeout(() => o.events.onReady()); } setPlaybackRate() {} getCurrentTime() { return yt.at; } getDuration() { return yt.len; } seekTo(t) { yt.at = t; yt.log.push("seek" + t); } playVideo() {} pauseVideo() { yt.log.push("pause"); } destroy() {} } };
   window.say = (t) => { const r = [{ transcript: t }]; r.isFinal = false; window.__rec.onresult({ results: [r] }); };
 }
 
@@ -126,7 +126,7 @@ function fakes([state, settings]) {
       await p.click("#startDayBtn");
       await h.talk(3);
       await h.shot("09-talk");
-      await p.click("#ftFinishBtn");
+      await p.click("#ftSkipBtn");
       let s = await h.state();
       ok(s.routine.done && s.lastRoutine === DAY1 && s.streak === 1 && s.pathDone.b01, "루틴 완주, 단원 완료, 연속 1일");
       await h.shot("10-routine-done");
@@ -363,7 +363,7 @@ function fakes([state, settings]) {
       await p.click("#shWatchedBtn");
       const s = await h.state();
       ok(s.routine.video && s.streak === 1 && !s.routine.done, "영상은 선택 항목으로 기록");
-    }, { videos: 'window.HABLA_DATA.picks = [{ id: "rec-test", videoId: "zzzzzzzzzzz", title: "시험 드라마", channel: "c", duration: "10분", levels: ["a1"], kind: "드라마", langTag: "ES", summary: "s" }];' }),
+    }, { videos: 'window.HABLA_DATA.picks = [{ id: "rec-test", videoId: "zzzzzzzzzzz", title: "시험 드라마", channel: "c", duration: "5분", levels: ["a1"], kind: "드라마", langTag: "ES", summary: "s" }];' }),
     run("영어가 기본", {
       level: "a2", memReady: true, pathReady: true, introSeen: true, currentDay: "p001", streak: 3, lastStudyDate: "2027-02-28", xp: 500, lastRoutine: "2027-02-28", idiomCount: 2,
       completedDays: allDone, pathDone: { ...allDone, p001: undefined }, pathSteps: {}, routine: { date: "", need: [], skills: {} }, freezes: 1, bestStreak: 3, studyDays: { "2027-02-28": "full" },
@@ -452,6 +452,131 @@ function fakes([state, settings]) {
       }
       const same = heard[0].filter((x) => heard[1].includes(x)).length;
       ok(same === 0, `듣기를 다시 하면 새 문장 (겹침 ${same}/${heard[0].length})`);
+    }, { en: true }),
+    run("음성 뒤 글 고치기", null, async (p, h) => {
+      const later = async () => { await p.clock.setFixedTime(new Date(`${DAY1}T10:01:00+09:00`)); await p.waitForTimeout(300); }; // 침묵 5초가 지난 뒤
+      await p.locator(".unit.cur .node").nth(2).click();
+      await p.click("#micBtn");
+      await p.evaluate(() => say("hola que tal amigo"));
+      await p.click("#editSpokenBtn");
+      ok((await p.inputValue("#answerInput")) === "hola que tal amigo" && !(await p.evaluate(() => document.querySelector("#micBtn").classList.contains("listening"))), "고치기를 누르면 인식을 끝내고 글은 그대로");
+      await p.fill("#answerInput", "hola buenas");
+      await p.evaluate(() => say("hola que tal amigo mio"));
+      await later();
+      ok((await p.inputValue("#answerInput")) === "hola buenas", `한 번 고친 글이 그대로 남음 (${await p.inputValue("#answerInput")})`);
+      await h.day(DAY1);
+      await p.click("#micBtn");
+      await p.evaluate(() => say("hola uno"));
+      await p.focus("#answerInput");
+      await p.keyboard.type("!");
+      await later();
+      ok((await p.inputValue("#answerInput")).includes("!"), "입력칸을 바로 눌러 고쳐도 남음");
+      await h.day(DAY1);
+      await p.click("[data-mode=tiles]");
+      await p.click("#micBtn");
+      const w = await p.locator("#tilePoolZone .tile-chip").allTextContents();
+      await p.evaluate((x) => say(x), w[0]);
+      const n = await p.locator(".tile-chip.placed").count();
+      await p.locator("#tilePoolZone .tile-chip:not(.used)").first().click();
+      await later();
+      ok((await p.locator(".tile-chip.placed").count()) === n + 1, "타일로 고친 것도 남음");
+      await h.day(DAY1);
+      await p.click("#backHomeBtn");
+      await p.click("[data-tab=practice]");
+      await p.click("#quickFreeBtn");
+      await p.click("#ftMicBtn");
+      await p.evaluate(() => say("me gusta el te"));
+      await p.fill("#ftInput", "me gusta el café");
+      await p.evaluate(() => say("me gusta el te verde"));
+      await later();
+      ok((await p.inputValue("#ftInput")) === "me gusta el café", "자유 대화에서도 고친 글이 남음");
+    }, { en: true }),
+    run("길어진 AI 대화", null, async (p, h) => {
+      const sent = [];
+      let reply = { replyEs: "¡Qué bien!", replyMeaning: "Great!", questionEs: "¿Prefieres té o café?", questionMeaning: "Do you prefer tea or coffee?" };
+      await gemini(p, {});
+      await p.route("**/generativelanguage.googleapis.com/**:generateContent", (r) => { sent.push(r.request().postDataJSON().contents[0].parts[0].text); return r.fulfill({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] } }] } }); });
+      const last = () => p.locator(".bubble.ai .blind-es").last().textContent();
+      const say1 = async (t) => { const n = await p.locator(".bubble.ai .blind-es").count(); await p.fill("#ftInput", t); await p.click("#ftSendBtn"); await p.waitForFunction((k) => document.querySelectorAll(".bubble.ai .blind-es").length === k + 1 && !document.querySelector("#ftSendBtn").disabled, n); };
+      await p.click("[data-tab=practice]");
+      await p.click("#quickFreeBtn");
+      ok((await p.textContent("#playStageSub")) === "1 / 8", "입문 대화는 8번 말하기");
+      await say1("Sí");
+      ok((await last()) === "¡Qué bien! ¿Prefieres té o café?" && sent[0].includes("only 1 word"), "반응 뒤에 질문, 단답이면 고르기 쉬운 질문을 요청");
+      reply = { replyEs: "Muy bien.", replyMeaning: "Very good." };
+      await say1("Me gusta mucho el café con leche");
+      ok((await last()).includes("?") && !sent[1].includes("answered with only"), `AI가 질문을 빠뜨려도 질문으로 이어 감: ${await last()}`);
+      for (let i = 2; i < 8; i++) await say1(`Frase número ${i} de hoy`);
+      ok(await p.isVisible("#ftFinishBtn") && await p.isVisible("#ftMoreBtn"), "8번 뒤 끝내기와 더 말하기");
+      await h.shot("31-talk-end");
+      ok(sent[7].includes("User: Sí") && sent[7].includes("número 6"), "대화 처음부터 기억");
+      await p.click("#ftMoreBtn");
+      ok((await p.textContent("#playStageSub")) === "9 / 13" && await p.isHidden("#ftMoreBtn"), "5번 더");
+      for (let i = 0; i < 5; i++) await say1("Seguimos hablando un poco");
+      await say1("Y todavía un poco más");
+      ok((await p.textContent("#playStageSub")) === "15 / 18", "끝에서 그냥 말해도 이어짐");
+      reply = { replyEs: "¡Hasta luego!", replyMeaning: "See you!" };
+      await say1("Adiós, hasta luego");
+      ok((await last()) === "¡Hasta luego!", "내가 작별하면 질문을 붙이지 않음");
+      await p.click("#ftSkipBtn");
+      ok(await p.isVisible("#summaryView") && (await h.state()).routine.skills.talk, "언제든 끝낼 수 있음");
+    }, { en: true, settings: { apiKey: "K" } }),
+    run("준비된 답도 질문으로", null, async (p, h) => {
+      await p.click("[data-tab=practice]");
+      await p.click("#quickFreeBtn");
+      await h.talk(8);
+      const all = (await p.locator(".bubble.ai .blind-es").allTextContents()).slice(1), en = (await p.locator(".bubble.ai .blind-ko").allTextContents()).join("");
+      ok(all.length === 8 && all.every((x) => x.endsWith("?")) && new Set(all).size === 8, "AI 없이도 8번 모두 다른 질문");
+      ok(!en.includes("|") && !/[가-힣]/.test(en), "뜻은 영어");
+    }, { en: true }),
+    run("긴 영상 조각", null, async (p, h) => {
+      const at = async (t) => { await p.evaluate((x) => { yt.at = x; }, t); await p.waitForTimeout(620); };
+      const chip = (i) => p.locator(".part-chip").nth(i);
+      await p.click("[data-tab=shadow]");
+      const cards = await p.locator(".video-card").allTextContents();
+      ok(cards.findIndex((x) => x.includes("part 1/")) > cards.findIndex((x) => x.includes("Sitcom 4")) && cards.filter((x) => x.includes("part 1/")).length === 4, "6분 이내 영상이 먼저, 긴 영상은 조각으로");
+      ok(!cards.some((x) => /\b(1\d|2\d) min\b/.test(x)), "6분 넘는 길이가 보이지 않음");
+      await p.locator(".video-card", { hasText: "Goldilocks" }).click();
+      await p.waitForFunction(() => window.yt.on && yt.opt);
+      ok((await p.evaluate(() => yt.opt.host)) === "https://www.youtube.com", "로그인 정보를 쓸 수 있는 유튜브 주소");
+      ok((await p.locator(".part-chip").count()) === 3, "15분 영상은 5분씩 3조각");
+      await p.evaluate(() => { yt.len = 900; });
+      await at(296); await at(298);
+      await h.shot("32-parts");
+      const xp = (await h.state()).xp;
+      await at(300.5);
+      let s = await h.state();
+      ok(s.xp === xp + 10 && s.videoParts["rec-salsa-bears"][0] && !s.watchedVideos["rec-salsa-bears"] && (await p.evaluate(() => yt.log.at(-1))) === "pause", "조각 끝에서 멈추고 완료, 영상 전체는 아직");
+      await h.shot("33-part-done");
+      await p.click("#shNextPartBtn");
+      ok((await p.evaluate(() => yt.log.at(-1))) === "seek295" && await chip(1).getAttribute("aria-current") === "true", "다음 조각은 5초 앞에서 시작");
+      await at(420); await at(422);
+      await p.evaluate(() => { document.querySelector("#shYtLink").addEventListener("click", (e) => e.preventDefault()); });
+      await p.click("#shYtLink");
+      ok((await p.getAttribute("#shYtLink", "href")).endsWith("&t=422s"), "유튜브 앱에서 보던 자리부터");
+      await p.click("#shBackBtn");
+      ok((await p.locator(".list-head").first().textContent()) === "Keep watching" && (await p.locator(".video-card").first().textContent()).includes("part 2/3"), "보던 영상이 맨 위에");
+      await p.locator(".video-card").first().click();
+      await p.waitForFunction(() => yt.opt.playerVars.start === 422);
+      ok(await chip(1).getAttribute("aria-current") === "true", "멈춘 자리에서 이어 보기");
+      await p.waitForTimeout(100);
+      await at(860);
+      s = await h.state();
+      ok(!s.videoParts["rec-salsa-bears"][1] && await chip(2).getAttribute("aria-current") === "true", "건너뛴 조각은 본 것으로 치지 않음");
+      await p.evaluate(() => { yt.at = 900; yt.end(); });
+      s = await h.state();
+      ok(s.videoParts["rec-salsa-bears"][2] && !s.watchedVideos["rec-salsa-bears"], "영상 끝에 닿아도 빠진 조각이 있으면 전체 완료가 아님");
+      await chip(1).click();
+      await at(400);
+      const before = (await h.state()).xp;
+      await p.click("#shWatchedBtn");
+      s = await h.state();
+      ok(s.watchedVideos["rec-salsa-bears"] && s.xp === before + 30, "모든 조각을 보면 전체 완료");
+      await p.click("#shWatchedBtn");
+      s = await h.state();
+      ok(!s.watchedVideos["rec-salsa-bears"] && Object.keys(s.videoParts["rec-salsa-bears"]).join() === "0,2", "취소하면 그 조각만 되돌림");
+      await p.click("#shWatchedBtn");
+      ok((await h.state()).xp === before + 30, "XP는 한 번만");
     }, { en: true }),
     run("다 본 영상", null, async (p, h) => {
       const cards = () => p.locator(".video-card").count();

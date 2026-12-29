@@ -1921,25 +1921,17 @@ window.HABLA_DATA = {
     }
   ],
   "offlineFreeTalkReplies": [
-    {
-      "es": "¡Muy bien! ¿Y qué más te gustaría decir?",
-      "ko": "아주 잘했어! 그리고 또 뭐라고 말해보고 싶어?"
-    },
-    {
-      "es": "¡Perfecto! ¿Lo quieres con algo más?",
-      "ko": "완벽해! 다른 것도 같이 원해?"
-    },
-    {
-      "es": "Entiendo, ¡qué interesante! Cuéntame un poco más.",
-      "ko": "이해했어, 흥미롭네! 조금만 더 들려줘."
-    },
-    {
-      "es": "¡Genial! Ya casi terminamos. ¿Alguna pregunta más?",
-      "ko": "멋져! 거의 다 왔어. 더 궁금한 거 있어?"
-    },
-    {
-      "es": "¡Excelente práctica hoy! Nos vemos en la próxima lección.",
-      "ko": "오늘 연습 정말 훌륭했어! 다음 레슨에서 또 보자."
-    }
+    {"es": "¡Muy bien! ¿Qué te gusta hacer por la tarde?", "ko": "아주 좋아!|오후에는 뭐 하는 걸 좋아해?"},
+    {"es": "¡Qué interesante! ¿Prefieres estar en casa o salir?", "ko": "흥미롭네!|집에 있는 게 좋아, 나가는 게 좋아?"},
+    {"es": "Entiendo. ¿Con quién hablas mucho, con tu familia o con tus amigos?", "ko": "그렇구나.|가족과 친구 중 누구와 말을 많이 해?"},
+    {"es": "¡Genial! Yo desayuno pan con tomate. ¿Qué desayunas tú?", "ko": "멋지다! 나는 아침에 토마토 빵을 먹어.|너는 아침에 뭐 먹어?"},
+    {"es": "¡Qué bien! ¿Qué música te gusta, tranquila o alegre?", "ko": "좋네!|잔잔한 음악과 신나는 음악 중 뭐가 좋아?"},
+    {"es": "A mí también me gusta. ¿Qué haces los fines de semana?", "ko": "나도 좋아해.|주말에는 뭐 해?"},
+    {"es": "¡Anda! ¿Qué tiempo hace hoy, frío o calor?", "ko": "그래?|오늘 날씨는 추워, 더워?"},
+    {"es": "Muy bien. ¿Qué ciudad quieres visitar en España?", "ko": "아주 좋아.|스페인에서 어느 도시에 가 보고 싶어?"},
+    {"es": "¡Me encanta! ¿Qué comida te gusta más, la carne, el pescado o la verdura?", "ko": "정말 좋다!|고기, 생선, 채소 중 뭐가 제일 좋아?"},
+    {"es": "Claro. ¿Cómo es tu mejor amigo o amiga?", "ko": "물론이지.|제일 친한 친구는 어떤 사람이야?"},
+    {"es": "¡Qué divertido! ¿Qué haces antes de dormir?", "ko": "재미있다!|자기 전에는 뭐 해?"},
+    {"es": "Ya veo. ¿Qué vas a hacer mañana?", "ko": "그렇구나.|내일은 뭐 할 거야?"}
   ]
 };

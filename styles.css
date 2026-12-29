@@ -450,6 +450,16 @@ a.ghost-btn { color: var(--text); text-decoration: none; display: inline-flex; a
 .sh-switch { display: flex; gap: 2px; margin: 12px var(--side) 0; padding: 4px; background: var(--s1); border-radius: var(--r2); flex-shrink: 0; }
 .sh-switch .mode-pill { flex: 1; font-size: var(--t2); border-radius: 13px; }
 .watched-btn.on { color: var(--ok); background: var(--ok-soft); }
+.watch-row { display: flex; gap: 8px; }
+.watch-row > * { flex: 1; padding: 10px 12px; }
+.part-row { position: relative; display: flex; gap: 6px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.part-chip { flex: 1 0 48px; min-height: 44px; border-radius: 13px; background: var(--s1); color: var(--muted); font-size: var(--t2); font-weight: 600; white-space: nowrap; }
+.part-chip.seen { background: var(--ok-soft); color: var(--ok); }
+.part-chip.on { box-shadow: inset 0 0 0 2px var(--text); color: var(--text); }
+#shNextPartBtn { flex: none; }
+.ad-help { color: var(--muted); font-size: var(--t1); }
+.ad-help summary { min-height: 32px; display: flex; align-items: center; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.ad-help p { padding: 4px 0 6px; font-size: var(--t2); }
 .sh-panel { display: flex; flex-direction: column; gap: var(--g3); }
 .sh-empty { text-align: center; display: flex; flex-direction: column; gap: 10px; padding: 22px 8px; }
 .sh-empty strong { font-size: var(--t4); }

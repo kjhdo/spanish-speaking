@@ -1,5 +1,5 @@
 /* HablaLab 2.0 — 14일 연결형 스페인어 회화 엔진
-   - 어제(Day N-1) 복습 3문장 → 오늘 새 패턴 4개 → 방금 배운 패턴 실전 대화 4턴 → AI 미니 자유 대화 5턴
+   - 어제(Day N-1) 복습 3문장 → 오늘 새 패턴 4개 → 방금 배운 패턴 실전 대화 4턴 → AI 자유 대화 8~10턴
    - 수준별(입문 A1 / 초급 A2 / 중급 B1) 문장 자동 조절
    - Day 완료 시 자동으로 Day N+1 진급 + 누적 습득 문장 기록
    - 안정적인 Gemini REST 호출(오류 투명 표시 + 모델 자동 탐색·캐시) */
@@ -124,6 +124,8 @@
       shadowSegs: {},         // { videoId: [{ id, start, end, es, ko, done }] }
       shadowSeen: {},         // { videoId: [이미 넣어 준 기본 구간 id] } — 삭제한 기본 구간이 되살아나지 않게
       customVideos: [],       // [{ id, videoId, title }]
+      videoParts: {},         // { 긴 영상 id: { 조각 번호: 본 날짜 } }
+      videoPos: {},           // { 영상 id: 보다가 멈춘 초 } — 이어 보기
       videoXp: {},            // { 영상 id: XP를 준 날짜 } — XP는 영상마다 한 번
       usedEs: [],             // 최근 레슨에 나온 문장 (같은 문장이 되풀이되지 않게)
       // v23 학습 길 · 하루 루틴 · 연속 기록
@@ -293,10 +295,53 @@
     return just;
   }
 
+  /* 긴 추천 영상은 5분 안팎의 조각으로 나눠 본다. 조각 수는 표시된 길이로만 정하고(기록이 어긋나지 않게),
+     마지막 조각은 영상 끝까지다. 장면 한가운데서 끊길 수 있어 다음 조각은 5초 앞에서 시작한다 */
+  const PART_OVER = 6, PART_LEN = 5.5;
+  function videoMinutes(v) {
+    const d = String(v.duration || ""), m = d.match(/^(\d+):(\d\d)$/);
+    return m ? Number(m[1]) + m[2] / 60 : parseInt(d, 10) || 0;
+  }
+  function partsOf(v) {
+    const min = v.levels ? videoMinutes(v) : 0;
+    if (min <= PART_OVER) return [];
+    const n = Math.ceil(min / PART_LEN), len = Math.round((min * 60) / n);
+    return Array.from({ length: n }, (_, i) => ({ start: i ? i * len - 5 : 0, end: i < n - 1 ? (i + 1) * len : Infinity, sec: len }));
+  }
+  const partSeen = (v, i) => !!(state.watchedVideos[v.id] || (state.videoParts[v.id] || {})[i]);
+  function nextPart(v) {
+    const i = partsOf(v).findIndex((_, k) => !partSeen(v, k));
+    return i < 0 ? 0 : i;
+  }
+  const isStarted = (v) => !state.watchedVideos[v.id] && !!(state.videoPos[v.id] || Object.keys(state.videoParts[v.id] || {}).length);
+
+  // 조각 하나를 본 것으로 적는다. 모두 보면 영상 전체가 '다 본 영상'이 된다
+  function markPart(v, i) {
+    rollDay();
+    const key = `${v.id}#${i}`, paid = state.videoXp[key];
+    (state.videoParts[v.id] = state.videoParts[v.id] || {})[i] = todayStr();
+    state.videoXp[key] = paid || todayStr();
+    state.routine.video = true;
+    delete state.videoPos[v.id];
+    saveState();
+    let xp = paid ? 0 : addXp(10);
+    if (partsOf(v).every((_, k) => partSeen(v, k))) xp += markVideo(v);
+    return xp;
+  }
+  function unmarkPart(v, i) {
+    const parts = {};
+    partsOf(v).forEach((_, k) => { if (k !== i && partSeen(v, k)) parts[k] = (state.videoParts[v.id] || {})[k] || state.watchedVideos[v.id]; });
+    if (state.watchedVideos[v.id]) unmarkVideo(v);
+    state.videoParts[v.id] = parts;
+    state.videoXp[`${v.id}#${i}`] = state.videoXp[`${v.id}#${i}`] || todayStr();
+    saveState();
+  }
+
   function markVideo(v) {
     rollDay();
     const paid = state.videoXp[v.id] || state.watchedVideos[v.id];
     state.watchedVideos[v.id] = todayStr();
+    delete state.videoPos[v.id];
     state.videoXp[v.id] = paid || todayStr();
     state.routine.video = true;
     saveState();
@@ -643,9 +688,19 @@ Reply with raw JSON only: {"accept":true/false,"corrected":"natural Spanish","fe
     }
   }
 
+  // AI 없이 쓰는 답. 모두 질문으로 끝나고, 한 대화에서 차례로 돌아가며 나온다
+  function readyReply() {
+    const list = DATA.offlineFreeTalkReplies;
+    session.ftReady = (session.ftReady || 0) + 1;
+    const { es, ko } = list[(session.ftReady - 1) % list.length]; // ko는 "반응|질문"
+    const [react, ask] = ko.split("|");
+    return { es, ko: `${react} ${ask}`, askEs: es.slice(es.indexOf("¿")), askKo: ask };
+  }
+  const isBye = (es) => /\b(adios|chao|hasta (luego|pronto|manana|otra)|nos vemos)\b/.test(normalizeEs(es));
+
   async function aiFreeTalkReply(userText, history, dayObj, turnNum) {
     if (!settings.apiKey) {
-      const fb = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
+      const fb = readyReply();
       return {
         isFallback: true,
         correctionEs: "",
@@ -655,24 +710,39 @@ Reply with raw JSON only: {"accept":true/false,"corrected":"natural Spanish","fe
       };
     }
     try {
-      const hist = history.slice(-8).map((h) => `${h.role === "ai" ? "Partner" : "User"}: ${h.es}`).join("\n");
+      const hist = history.slice(-40).map((h) => `${h.role === "ai" ? "Partner" : "User"}: ${h.es}`).join("\n");
       const todayPats = session.patterns.map((p) => esFor(p)).join(" | ") || "free choice";
-      const prompt = `Warm Spanish partner (Spain Spanish, level ${state.level.toUpperCase()} — keep reply VERY short and easy!).
+      const words = normalizeEs(userText).split(" ").filter(Boolean).length;
+      const prompt = `You are a warm, curious Spanish friend (Spain Spanish) who LEADS a conversation with a ${state.level.toUpperCase()} learner. Use very easy, short sentences.
 Lesson topic: "${dayObj.title}". Today's patterns: ${todayPats}.
 Turn ${turnNum}/${session.ftMax}.
 Conversation:
 ${hist}
 RULES:
 1. Directly reply to what the User JUST said ("${userText}")! Never ignore their words.
-2. Keep replyEs to 1 short, easy Spanish sentence matching level ${state.level.toUpperCase()}.
-3. If User's Spanish is natural, leave correctionEs "" and praise briefly in ${EXPLAIN} (correctionNote). Otherwise give a natural Spanish correction in correctionEs + 1 short ${EXPLAIN} tip in correctionNote.
-4. replyMeaning is the ${EXPLAIN} translation of replyEs.
-Reply with raw JSON only: {"correctionEs":"","correctionNote":"","replyEs":"","replyMeaning":""}`;
+2. replyEs: 1 short sentence (max 10 words) that reacts to what they said, with a feeling or a small detail about yourself. No question here.
+3. questionEs: exactly 1 easy question (max 10 words) that moves the talk forward and invites more than "sí" or "no". Never repeat a question already asked above. After 3-4 turns on one detail, move to a related everyday topic. Help them use today's patterns.
+${words <= 2 ? `4. The user answered with only ${words} word(s). Make questionEs easier: offer two or three choices ("¿Prefieres A, B o C?") or give a small example answer about yourself first.` : "4. Follow the user's interest: ask about something they just mentioned."}
+5. Do not end the conversation or say goodbye unless the user does (then questionEs is "").
+6. If User's Spanish is natural, leave correctionEs "" and praise briefly in ${EXPLAIN} (correctionNote). Otherwise give a natural Spanish correction in correctionEs + 1 short ${EXPLAIN} tip in correctionNote.
+7. replyMeaning and questionMeaning are the ${EXPLAIN} translations.
+Reply with raw JSON only: {"correctionEs":"","correctionNote":"","replyEs":"","replyMeaning":"","questionEs":"","questionMeaning":""}`;
       const { parsed } = await callGemini(prompt, { timeoutMs: 8000, maxTokens: 2048 });
       if (!parsed || !parsed.replyEs) throw new Error(tr("빈 응답"));
-      return { ...parsed, correctionKo: parsed.correctionNote ?? parsed.correctionKo, replyKo: parsed.replyMeaning ?? parsed.replyKo };
+      let replyEs = String(parsed.replyEs), replyKo = parsed.replyMeaning ?? parsed.replyKo ?? "";
+      if (parsed.questionEs && !replyEs.includes(parsed.questionEs)) {
+        replyEs += " " + parsed.questionEs;
+        replyKo += " " + (parsed.questionMeaning || "");
+      }
+      // AI가 질문을 빠뜨리면 준비된 질문으로 대화를 잇는다 (작별 인사는 예외)
+      if (!replyEs.includes("?") && !isBye(userText)) {
+        const fb = readyReply();
+        replyEs += " " + fb.askEs;
+        replyKo += " " + fb.askKo;
+      }
+      return { ...parsed, correctionKo: parsed.correctionNote ?? parsed.correctionKo, replyEs, replyKo: replyKo.trim() };
     } catch (e) {
-      const fb = DATA.offlineFreeTalkReplies[Math.min(turnNum - 1, DATA.offlineFreeTalkReplies.length - 1)];
+      const fb = readyReply();
       return {
         isFallback: true,
         correctionEs: "",
@@ -791,6 +861,13 @@ Reply with raw JSON only: {"correctionEs":"","correctionNote":"","replyEs":"","r
       else if (voice.target === "turn" && !$("answerInput").value.trim()) updateSpeakBubble("");
       else if (voice.target === "shadow") showNotHeard();
     }
+  }
+
+  // 듣는 중에 글을 고치기 시작하면 인식을 끝낸다. 계속 들으면 늦게 온 결과가 고친 글을 덮어쓴다
+  function takeOverFromVoice() {
+    if (!voice.active || voice.target === "shadow") return;
+    stopVoice(false);
+    if (voice.target === "turn") updateSpeakBubble($("answerInput").value);
   }
 
   function updateVoiceUi(on) {
@@ -1164,10 +1241,12 @@ Reply with raw JSON only: {"correctionEs":"","correctionNote":"","replyEs":"","r
     renderHome();
   }
 
+  const shortFirst = (list) => [...list.filter((v) => !partsOf(v).length), ...list.filter((v) => partsOf(v).length)];
+
   function pickVideo() {
     const all = allVideos().filter((v) => v.levels);
     const fits = all.filter((v) => v.levels.includes(state.level));
-    const pool = fits.length ? fits : all;
+    const pool = shortFirst(fits.length ? fits : all);
     return pool.find((v) => !state.watchedVideos[v.id]) || pool[state.routineCount % pool.length] || null;
   }
 
@@ -1833,7 +1912,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     renderTurn();
   }
 
-  /* ---------------- 마무리: 오늘 표현으로 AI 미니 자유 대화 (5턴 · 자막 숨김 실전 음성 지원) ---------------- */
+  /* ---------------- 마무리: 오늘 표현으로 AI 자유 대화 (8~10턴 · 자막 숨김 실전 음성 지원) ---------------- */
   function setBlindStatus(msg) {
     const el = $("ftVoiceStatus");
     if (el) el.textContent = msg;
@@ -1870,7 +1949,8 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     else openSession({ kind, step: "talk", dayObj: targetDay, patterns: targetDay.patterns.slice(0, 4) });
     retryFirstModel();
     session.ftTurn = 1;
-    session.ftMax = BASICS.includes(targetDay) ? 3 : 5;
+    session.ftMax = BASICS.includes(targetDay) ? TALK_BASIC : TALK_FULL;
+    session.ftReady = 0;
     session.ftHistory = [];
     session.blindVoice = !!opts.blind;
     session.lastAiEs = "";
@@ -1878,7 +1958,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     showView("playView");
     $("turnArea").classList.add("hidden");
     $("freeTalkArea").classList.remove("hidden");
-    $("ftFinishBtn").classList.add("hidden");
+    $("ftEndRow").classList.add("hidden");
     $("playStageTitle").textContent = session.blindVoice
       ? tr`🎧 자막 숨김 실전 음성 회화 · ${targetDay.title}`
       : tr`💬 AI 대화 · ${targetDay.title}`;
@@ -1989,6 +2069,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
 
     const userEntry = { role: "user", es: text, corr: "" };
     session.ftHistory.push(userEntry);
+    if (session.ftOver) extendTalk(); // 목표를 채운 뒤에도 말하면 그대로 이어 간다
     const res = await aiFreeTalkReply(text, session.ftHistory, session.dayObj, session.ftTurn);
     thinking.remove();
 
@@ -2015,18 +2096,35 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
 
     $("playProgressBar").style.width = (session.ftTurn / session.ftMax) * 100 + "%";
     if (session.ftTurn >= session.ftMax) {
+      session.ftOver = true;
       $("ftTurnCounter").textContent = tr("완료!");
       $("playProgressBar").style.width = "100%";
-      $("ftFinishBtn").classList.remove("hidden");
+      $("ftEndRow").classList.remove("hidden");
+      $("chatLog").scrollTop = $("chatLog").scrollHeight;
     } else {
       session.ftTurn += 1;
-      $("ftTurnCounter").textContent = `${session.ftTurn} / ${session.ftMax}`;
-      $("playStageSub").textContent = `${session.ftTurn} / ${session.ftMax}`;
+      showTalkCount();
     }
     $("ftSendBtn").disabled = false;
   }
 
+  function showTalkCount() {
+    $("ftTurnCounter").textContent = $("playStageSub").textContent = `${session.ftTurn} / ${session.ftMax}`;
+    $("playProgressBar").style.width = ((session.ftTurn - 1) / session.ftMax) * 100 + "%";
+  }
+
+  function extendTalk() {
+    if (!session.ftOver) return;
+    session.ftOver = false;
+    session.ftMax += TALK_MORE;
+    session.ftTurn += 1;
+    $("ftEndRow").classList.add("hidden");
+    showTalkCount();
+    if (session.blindVoice) setBlindStatus(tr("🎙️ 마이크를 누르고 자막 없이 답해 보세요"));
+  }
+
   const TALK_MIN = 3; // 이만큼 말해야 AI 대화를 한 것으로 친다
+  const TALK_BASIC = 8, TALK_FULL = 10, TALK_MORE = 5; // 내가 말하는 횟수: 입문 단원, 그 밖, 더 이어 말하기
 
   function finishSession() {
     const { kind, step, dayObj } = session;
@@ -2193,7 +2291,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     $("restartDayBtn").classList.toggle("hidden", !resume);
     const v = pickVideo();
     $("todayVideoBtn").classList.toggle("hidden", !v);
-    $("todayVideoTitle").textContent = v ? v.title : "";
+    $("todayVideoTitle").textContent = v ? v.title + (partsOf(v).length ? ` · ${tr`${nextPart(v) + 1}/${partsOf(v).length}부`}` : "") : "";
     $("todayVideoTag").textContent = r.video ? tr("✅ 오늘 영상 봤어요 · 하나 더") : tr`선택 · 오늘의 추천 영상 (${DATA.levels[state.level].label}) +20 XP`;
 
     const advice = levelAdvice();
@@ -2399,9 +2497,11 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     };
     const add = (list) => list.forEach((v) => vList.appendChild(videoCard(v)));
     const picks = videos.filter((v) => v.levels && v.levels.includes(level)), mine = videos.filter((v) => !v.levels);
+    const going = picks.filter(isStarted);
+    if (going.length) { head(tr("이어 보기")); add(going); }
     head(tr`${DATA.levels[level].label} 추천`);
     if (picks.every(seen)) head(tr("이 레벨의 영상을 모두 봤어요 🎉"), "p").className = "sh-help";
-    add(picks.filter((v) => !seen(v)));
+    add(shortFirst(picks.filter((v) => !seen(v) && !isStarted(v))));
     if (mine.some((v) => !seen(v))) { head(tr("내가 추가한 영상")); add(mine.filter((v) => !seen(v))); }
     const watched = videos.filter(seen).sort((x, y) => (state.watchedVideos[x.id] < state.watchedVideos[y.id] ? 1 : -1));
     if (!watched.length) return;
@@ -2416,6 +2516,10 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
   function videoCard(v) {
     const segs = segsOf(v);
     const done = segs.filter((s) => s.done).length;
+    const parts = partsOf(v), left = !state.watchedVideos[v.id];
+    const length = parts.length
+      ? (left ? tr`${nextPart(v) + 1}/${parts.length}부 · 약 ${Math.round(parts[0].sec / 60)}분` : tr`전체 ${parts.length}부`)
+      : v.duration || "";
     const card = document.createElement("button");
     card.type = "button";
     card.className = "video-card";
@@ -2426,7 +2530,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
         <div class="video-meta-row">
           ${v.kind ? `<span class="video-lang-tag">${escapeHtml(v.kind)}</span>` : ""}
           <span class="video-lang-tag">${escapeHtml(v.langTag || tr("내 영상"))}</span>
-          <span>${segs.length ? tr`구간 ${done}/${segs.length}` : escapeHtml(v.duration || "")}</span>
+          <span>${segs.length ? tr`구간 ${done}/${segs.length}` : escapeHtml(length)}</span>
           ${state.watchedVideos[v.id] ? '<span class="video-done">✅</span>' : ""}
         </div>
         ${v.kind && v.summary ? `<p class="video-sum">${escapeHtml(v.summary)}</p>` : ""}
@@ -2470,18 +2574,22 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     showView("shadowView");
     closeShadow();
     const openId = ++sh.openId;
-    Object.assign(sh, { video: v, ready: false, undone: false, idx: 0, passed: false, markStart: null, markEnd: null, lines: [] });
+    Object.assign(sh, { video: v, ready: false, undone: false, last: null, moving: false, savedAt: 0, parts: partsOf(v), part: nextPart(v), idx: 0, passed: false, markStart: null, markEnd: null, lines: [] });
     const firstTodo = segsOf(v).findIndex((s) => !s.done);
     if (firstTodo > 0) sh.idx = firstTodo;
     ["shNewEs", "shNewKo", "shScript"].forEach((id) => { $(id).value = ""; });
     $("shCandidates").innerHTML = "";
     $("shTitle").textContent = v.title;
-    $("shYtLink").href = `https://www.youtube.com/watch?v=${v.videoId}`;
+    const pos = state.videoPos[v.id] || 0, first = sh.parts[sh.part];
+    // 멈춘 곳이 있으면 그 자리부터. 긴 영상은 멈춘 곳이 든 조각을 연다
+    if (first && pos) sh.part = partAt(pos);
+    sh.at = pos || (first ? first.start : 0);
+    renderYtLink();
     $("shRemoveVideoBtn").classList.toggle("hidden", !v.id.startsWith("my-"));
     setMsg("shMakeMsg", "");
     setMsg("shPlayerMsg", tr("영상 불러오는 중…"));
     renderMarks();
-    renderWatchedBtn();
+    renderParts();
     showShadowTab("practice");
 
     try { await loadYtApi(); } catch {
@@ -2492,10 +2600,11 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     const mount = document.createElement("div");
     $("shPlayerHost").appendChild(mount);
     sh.player = new window.YT.Player(mount, {
-      host: "https://www.youtube-nocookie.com",
+      // youtube-nocookie 주소는 로그인 정보를 쓰지 않아 유료 계정도 광고가 나온다
+      host: "https://www.youtube.com",
       videoId: v.videoId,
       width: "100%", height: "100%",
-      playerVars: { rel: 0, playsinline: 1, cc_load_policy: 1, cc_lang_pref: "es" },
+      playerVars: { rel: 0, playsinline: 1, cc_load_policy: 1, cc_lang_pref: "es", start: Math.floor(sh.at) },
       events: {
         onReady: () => {
           if (openId !== sh.openId) return;
@@ -2503,7 +2612,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
           setMsg("shPlayerMsg", "");
           sh.player.setPlaybackRate(sh.rate);
           clearInterval(sh.watch);
-          sh.watch = setInterval(checkWatched, 2000);
+          sh.watch = setInterval(checkWatched, 500);
           const data = sh.player.getVideoData ? sh.player.getVideoData() : null;
           if (data && data.title && v.id.startsWith("my-") && v.title !== data.title) {
             v.title = data.title;
@@ -2511,7 +2620,7 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
             saveState();
           }
         },
-        onStateChange: (e) => { if (openId === sh.openId && e.data === 0) autoWatched(); }, // 0 = 재생 끝
+        onStateChange: (e) => { if (openId === sh.openId && e.data === 0) onVideoEnd(); }, // 0 = 재생 끝
         onError: (e) => {
           if (openId !== sh.openId) return;
           stopSegment(false);
@@ -2531,16 +2640,95 @@ Reply with raw JSON only: {"title":"short ${EXPLAIN} title","patterns":[{"es":""
     renderWatchedBtn();
     toast(xp ? tr`✅ 다 본 영상에 넣었어요 · +${xp} XP` : tr("✅ 다 본 영상에 넣었어요"));
   }
+  function onVideoEnd() {
+    if (!sh.parts.length) return autoWatched();
+    if (!sh.playing && sh.part === sh.parts.length - 1) finishPart();
+  }
+
+  // 0.5초마다: 멈춘 자리를 적어 두고, 조각의 끝을 지나면 멈춘다
   function checkWatched() {
     if (!sh.ready || !sh.player.getDuration) return;
-    const len = sh.player.getDuration(), at = sh.player.getCurrentTime();
-    if (len > 0 && at / len >= 0.95) autoWatched();
+    const len = sh.player.getDuration(), at = sh.player.getCurrentTime() || 0, before = sh.last;
+    if (sh.playing) { sh.last = null; return; } // 따라 말하기 구간을 듣는 중
+    sh.last = at;
+    if (!at || at === before) return;
+    if (sh.moving) { // 조각을 고른 직후에는 옮겨 가기 전의 시각이 잠깐 나온다
+      const to = sh.parts[sh.part];
+      if (at < to.start - 1 || at >= to.end) return;
+      sh.moving = false;
+    }
+    sh.at = at;
+    if (Math.abs(at - (sh.savedAt || 0)) >= 5) savePos();
+    if (!sh.parts.length) { if (len > 0 && at / len >= 0.95) autoWatched(); return; }
+    const p = sh.parts[sh.part];
+    const flowed = before !== null && at > before && at - before < 4; // 막대를 끌어 건너뛴 것은 본 것으로 치지 않는다
+    if (flowed && before < p.end && at >= p.end) { sh.player.pauseVideo(); finishPart(); return; }
+    if (at < p.start - 1 || at >= p.end) { sh.part = partAt(at); renderParts(); }
+  }
+
+  const partAt = (t) => Math.max(0, sh.parts.findIndex((p) => t < p.end));
+
+  function savePos() {
+    const v = sh.video;
+    sh.savedAt = sh.at;
+    if (!v || state.watchedVideos[v.id] || !(sh.at > 5)) return;
+    if (!sh.parts.length && sh.at > sh.player.getDuration() * 0.9) return; // 거의 끝이면 다음에는 처음부터
+    state.videoPos[v.id] = Math.floor(sh.at);
+    saveState();
+  }
+
+  function finishPart() {
+    if (partSeen(sh.video, sh.part)) { renderParts(); return; }
+    const xp = markPart(sh.video, sh.part);
+    // 다음에 열면 다음 조각부터 시작한다
+    sh.at = 0;
+    renderParts();
+    toast(xp ? tr`✅ ${sh.part + 1}부를 다 봤어요 · +${xp} XP` : tr`✅ ${sh.part + 1}부를 다 봤어요`);
+  }
+
+  function openPart(i) {
+    sh.part = i;
+    sh.at = sh.parts[i].start;
+    sh.last = null;
+    renderParts();
+    if (!sh.ready) return;
+    sh.moving = true;
+    stopSegment(false);
+    sh.player.seekTo(sh.at, true);
+    sh.player.playVideo();
+  }
+
+  function renderParts() {
+    const n = sh.parts.length, box = $("shParts");
+    box.classList.toggle("hidden", !n);
+    box.innerHTML = "";
+    sh.parts.forEach((p, i) => {
+      const b = document.createElement("button"), seen = partSeen(sh.video, i);
+      b.type = "button";
+      b.className = `part-chip${i === sh.part ? " on" : ""}${seen ? " seen" : ""}`;
+      b.textContent = seen ? `✓ ${i + 1}` : String(i + 1);
+      b.setAttribute("aria-label", tr`${i + 1}부 (${fmtTime(p.start)}부터)`);
+      if (i === sh.part) b.setAttribute("aria-current", "true");
+      b.addEventListener("click", () => openPart(i));
+      box.appendChild(b);
+      if (i === sh.part) box.scrollLeft = b.offsetLeft - 60;
+    });
+    const more = n && partSeen(sh.video, sh.part) && sh.part < n - 1;
+    $("shNextPartBtn").classList.toggle("hidden", !more);
+    if (more) $("shNextPartBtn").textContent = tr`▶ 다음 ${sh.part + 2}부 보기`;
+    renderWatchedBtn();
+  }
+
+  // 유튜브 앱에서는 유료 계정이 확실히 적용된다. 지금 보던 자리에서 연다
+  function renderYtLink() {
+    $("shYtLink").href = `https://www.youtube.com/watch?v=${sh.video.videoId}${sh.at > 1 ? `&t=${Math.floor(sh.at)}s` : ""}`;
   }
 
   function closeShadow() {
     clearInterval(sh.watch);
     sh.openId += 1;
     stopSegment(false);
+    if (sh.player && sh.ready) savePos();
     if (sh.player) { try { sh.player.destroy(); } catch {} }
     sh.player = null;
     sh.ready = false;
@@ -2941,7 +3129,13 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","meaning":"natural 
   }
 
   function renderWatchedBtn() {
-    const id = sh.video.id, on = !!state.watchedVideos[id];
+    const id = sh.video.id, on = sh.parts.length ? partSeen(sh.video, sh.part) : !!state.watchedVideos[id];
+    if (sh.parts.length) {
+      const no = sh.part + 1;
+      $("shWatchedBtn").textContent = on ? tr`✅ ${no}부 봤어요 · 누르면 취소` : state.videoXp[`${id}#${sh.part}`] ? tr`${no}부 다 봤어요` : tr`${no}부 다 봤어요 (+10 XP)`;
+      $("shWatchedBtn").classList.toggle("on", on);
+      return;
+    }
     $("shWatchedBtn").textContent = on ? tr("✅ 다 본 영상 · 누르면 취소") : state.videoXp[id] ? tr("다 봤어요") : tr("다 봤어요 (+20 XP)");
     $("shWatchedBtn").classList.toggle("on", on);
   }
@@ -2983,7 +3177,18 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","meaning":"natural 
     $("shSaveBtn").addEventListener("click", saveMarked);
     $("shParseBtn").addEventListener("click", () => { if (loadScript()) renderCandidates(sh.lines); });
     $("shAiPickBtn").addEventListener("click", aiPickExpressions);
+    $("shNextPartBtn").addEventListener("click", () => openPart(sh.part + 1));
+    $("shYtLink").addEventListener("click", () => {
+      if (sh.ready && !sh.playing) sh.at = sh.player.getCurrentTime() || sh.at;
+      renderYtLink();
+      if (sh.ready) { savePos(); sh.player.pauseVideo(); }
+    });
     $("shWatchedBtn").addEventListener("click", () => {
+      if (sh.parts.length) {
+        if (partSeen(sh.video, sh.part)) unmarkPart(sh.video, sh.part); else { markPart(sh.video, sh.part); sh.at = 0; }
+        renderParts();
+        return;
+      }
       if (state.watchedVideos[sh.video.id]) { unmarkVideo(sh.video); sh.undone = true; } else markVideo(sh.video);
       renderWatchedBtn();
     });
@@ -2993,6 +3198,7 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","meaning":"natural 
       state.customVideos = state.customVideos.filter((c) => c.videoId !== id);
       delete state.shadowSegs[id];
       delete state.shadowSeen[id];
+      delete state.videoPos[sh.video.id];
       saveState();
       showView("homeView");
       showTab("shadow");
@@ -3074,6 +3280,10 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","meaning":"natural 
       b.addEventListener("click", () => setInputMode(b.getAttribute("data-mode")));
     });
 
+    ["focus", "pointerdown", "beforeinput", "input"].forEach((ev) => ["answerInput", "ftInput"].forEach((id) => $(id).addEventListener(ev, takeOverFromVoice)));
+    ["speakBubbleTools", "typeWrap", "tilesBox", "modeSwitch", "ftAccentBar"].forEach((id) => $(id).addEventListener("click", takeOverFromVoice, true));
+    $("tilesBox").addEventListener("pointerdown", takeOverFromVoice, true);
+
     $("editSpokenBtn").addEventListener("click", () => { setInputMode("type"); if (!settings.showFullKb) $("answerInput").focus(); });
     $("clearSpokenBtn").addEventListener("click", () => { $("answerInput").value = ""; updateSpeakBubble(""); syncCheckBtn(); });
 
@@ -3090,6 +3300,7 @@ Reply with raw JSON only: {"items":[{"from":0,"to":0,"es":"","meaning":"natural 
     $("ftSendBtn").addEventListener("click", () => sendFreeTalkTurn());
     $("ftFinishBtn").addEventListener("click", () => finishSession());
     $("ftSkipBtn").addEventListener("click", () => finishSession());
+    $("ftMoreBtn").addEventListener("click", extendTalk);
 
     $("openSettingsBtn").addEventListener("click", () => {
       $("apiKeyInput").value = settings.apiKey || "";
